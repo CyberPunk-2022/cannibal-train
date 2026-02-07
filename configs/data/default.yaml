@@ -1,0 +1,21 @@
+# 数据配置（第一步：数据层）
+# 路径均相对 data_root，或填写绝对路径
+
+data_root: "data"                    # 数据根目录
+images_dir: "images"                 # 图像子目录（相对 data_root）
+annotations_dir: "images"            # 标注 JSON 子目录，与图同目录时与 images_dir 一致
+splits_dir: "splits"                # 划分列表所在目录（train.txt / val.txt / test.txt）
+
+# 类别列表，与 LabelMe 中 label 一致；顺序即 class_id
+class_names:
+  - "棉秆"
+# num_classes 由 class_names 长度自动得到，无需手写
+
+# 划分比例 [train, val, test]，和为 1
+split_ratio: [0.7, 0.2, 0.1]
+split_seed: 42                  # 划分随机种子，保证可复现
+
+# 若已有划分文件，可指定列表路径（覆盖 split_ratio 生成）
+# train_list: null
+# val_list: null
+# test_list: null

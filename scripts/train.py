@@ -1,0 +1,129 @@
+"""
+训练入口：读取配置 → 构建 DataLoader/模型/优化器 → 训练与验证 → 保存 checkpoint。
+用法：python scripts/train.py --config configs/models/retinanet.yaml [--resume output/xxx/last.pth]
+"""
+from __future__ import annotations
+
+import argparse
+import random
+import sys
+from pathlib import Path
+
+import torch
+import yaml
+
+import common
+ROOT = common.setup_path()
+
+from src.data import build_dataloader
+from src.models import build_model
+from src.training import run_train_epoch, run_val_epoch, save_checkpoint, load_checkpoint
+from src.utils import get_logger, init_logging, merge_config
+
+logger = get_logger(__name__)
+
+
+def main() -> None:
+    init_logging()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", type=str, default="configs/models/retinanet.yaml")
+    parser.add_argument("--resume", type=str, default=None, help="Checkpoint path to resume from")
+    args = parser.parse_args()
+
+    with open(args.config, encoding="utf-8") as f:
+        train_cfg = yaml.safe_load(f)
+    data_config_path = train_cfg.get("data_config", "configs/data/default.yaml")
+    data_path = ROOT / data_config_path
+    with open(data_path, encoding="utf-8") as f:
+        data_cfg = yaml.safe_load(f)
+    cfg = merge_config(train_cfg, data_cfg)
+
+    seed = cfg.get("train", {}).get("seed", 42)
+    random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    class_names = list(cfg.get("class_names", ["棉秆"]))
+    num_classes = len(class_names)
+    model_cfg = cfg.get("model", {})
+    image_size = tuple(model_cfg.get("image_size", [640, 640]))
+    train_opts = cfg.get("train", {})
+
+    train_loader = build_dataloader(
+        cfg,
+        "train",
+        is_train=True,
+        batch_size=train_opts.get("batch_size", 16),
+        num_workers=train_opts.get("num_workers", 8),
+        image_size=image_size,
+        pin_memory=train_opts.get("pin_memory", True),
+    )
+    val_loader = build_dataloader(
+        cfg,
+        "val",
+        is_train=False,
+        batch_size=train_opts.get("batch_size", 16),
+        num_workers=train_opts.get("num_workers", 8),
+        image_size=image_size,
+        pin_memory=False,
+    )
+
+    model = build_model(cfg, num_classes=num_classes)
+    model = model.to(device)
+    opt_cfg = cfg.get("optimizer", {})
+    lr = opt_cfg.get("lr", 1e-4)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=opt_cfg.get("weight_decay", 1e-4))
+    epochs = train_opts.get("epochs", 50)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=lr * 0.01)
+
+    start_epoch = 0
+    if args.resume:
+        start_epoch = load_checkpoint(args.resume, model, optimizer=optimizer, scheduler=scheduler, device=device)
+        start_epoch += 1
+
+    out_cfg = cfg.get("output", {})
+    out_dir = Path(out_cfg.get("dir", "output")) / out_cfg.get("exp_name", "retinanet")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    save_best = out_cfg.get("save_best", True)
+    save_last = out_cfg.get("save_last", True)
+    save_interval = out_cfg.get("save_interval_epochs", 1)
+    best_val_loss = float("inf")
+
+    amp = train_opts.get("amp", True)
+    grad_clip = train_opts.get("grad_clip_norm", 0.1)
+
+    for epoch in range(start_epoch, epochs):
+        train_losses = run_train_epoch(
+            model,
+            train_loader,
+            optimizer,
+            device,
+            image_size=image_size,
+            num_classes=num_classes,
+            amp=amp,
+            grad_clip_norm=grad_clip,
+        )
+        scheduler.step()
+        val_loss = run_val_epoch(model, val_loader, device, image_size=image_size, num_classes=num_classes)
+        logger.info(
+            "Epoch %d/%d  train_loss=%.4f  val_loss=%.4f  lr=%.2e",
+            epoch + 1,
+            epochs,
+            train_losses["loss"],
+            val_loss,
+            optimizer.param_groups[0]["lr"],
+        )
+        if save_best and val_loss < best_val_loss:
+            best_val_loss = val_loss
+            save_checkpoint(out_dir / "best.pth", model, epoch, optimizer=optimizer, scheduler=scheduler, extra={"val_loss": val_loss})
+            logger.info("Saved best checkpoint (val_loss=%.4f)", val_loss)
+        if save_last and ((epoch + 1) % save_interval == 0 or epoch + 1 == epochs):
+            save_checkpoint(out_dir / "last.pth", model, epoch, optimizer=optimizer, scheduler=scheduler, extra={"val_loss": val_loss})
+
+    logger.info("Training finished. Output dir: %s", out_dir)
+
+
+if __name__ == "__main__":
+    main()

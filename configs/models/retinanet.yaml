@@ -1,0 +1,44 @@
+# RetinaNet 基线训练配置（第二步）
+# 与 configs/data/default.yaml 一起使用：训练脚本会合并 data 配置
+
+# 数据配置引用（训练脚本会加载该文件并合并到 data 配置）
+data_config: "configs/data/default.yaml"
+
+# 模型
+model:
+  name: "retinanet"             # 模型名（build_model 用于选择实现）
+  image_size: [640, 640]        # 输入尺寸 (H, W)
+  pretrained_backbone: true     # 是否使用 ImageNet 预训练 backbone
+
+# 训练
+train:
+  batch_size: 16                # 每批样本数
+  epochs: 50                    # 训练轮数
+  num_workers: 8                # DataLoader 工作进程数
+  pin_memory: true              # 锁页内存，加速 GPU 传输
+  amp: true                     # 混合精度 (FP16)
+  grad_clip_norm: 0.1           # 梯度裁剪阈值
+  seed: 42                      # 随机种子
+
+# 优化器
+optimizer:
+  name: "adamw"                 # 优化器类型
+  lr: 1.0e-4                    # 学习率
+  weight_decay: 1.0e-4          # 权重衰减
+
+# 学习率调度（可选 warmup + cosine）
+scheduler:
+  name: "cosine"                # 调度器类型
+  warmup_epochs: 2              # warmup 轮数
+  min_lr_ratio: 0.01            # 最小 lr = 初始 lr × 此值
+
+# 输出与 checkpoint
+output:
+  dir: "output"                 # 输出根目录
+  exp_name: "retinanet"         # 实验名（子目录名，如 output/retinanet/）
+  save_best: true              # 按验证 loss 保存最佳
+  save_last: true              # 保存最新
+  save_interval_epochs: 1      # 每 N epoch 存一次 last
+
+# 续训（留空则从零开始）
+# resume: "output/retinanet/last.pth"

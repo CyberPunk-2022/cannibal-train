@@ -1,0 +1,7 @@
+output/*
+.cursor
+.idea
+.vscode
+*.pth
+/data/images/
+/data/splits/
