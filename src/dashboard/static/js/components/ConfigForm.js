@@ -1,0 +1,106 @@
+/**
+ * 训练参数表单组件：可视化编辑常用训练参数。
+ */
+const ConfigForm = {
+  props: {
+    modelValue: { type: Object, default: () => ({}) },
+  },
+  emits: ['update:modelValue'],
+  template: `
+    <el-form label-position="top" size="default">
+      <el-form-item label="任务名称">
+        <el-input v-model="form.name" placeholder="如：RetinaNet 基线 50轮"></el-input>
+      </el-form-item>
+      <el-form-item label="模型配置">
+        <el-select v-model="form.model_config" placeholder="选择模型配置" style="width:100%">
+          <el-option v-for="c in configs" :key="c.path" :label="c.name" :value="c.path" />
+        </el-select>
+      </el-form-item>
+      <el-divider content-position="left">训练参数</el-divider>
+      <el-row :gutter="16">
+        <el-col :span="12">
+          <el-form-item label="训练轮数 (epochs)">
+            <el-input-number v-model="form.epochs" :min="1" :max="500" style="width:100%" />
+          </el-form-item>
+        </el-col>
+        <el-col :span="12">
+          <el-form-item label="批大小 (batch_size)">
+            <el-input-number v-model="form.batch_size" :min="1" :max="128" style="width:100%" />
+          </el-form-item>
+        </el-col>
+      </el-row>
+      <el-row :gutter="16">
+        <el-col :span="12">
+          <el-form-item label="学习率 (lr)">
+            <el-input v-model="form.lr" placeholder="1e-4" />
+          </el-form-item>
+        </el-col>
+        <el-col :span="12">
+          <el-form-item label="权重衰减">
+            <el-input v-model="form.weight_decay" placeholder="1e-4" />
+          </el-form-item>
+        </el-col>
+      </el-row>
+      <el-row :gutter="16">
+        <el-col :span="12">
+          <el-form-item label="输入尺寸">
+            <el-select v-model="form.image_size" style="width:100%">
+              <el-option label="640 x 640" :value="640" />
+              <el-option label="800 x 800" :value="800" />
+              <el-option label="512 x 512" :value="512" />
+            </el-select>
+          </el-form-item>
+        </el-col>
+        <el-col :span="12">
+          <el-form-item label="混合精度 (AMP)">
+            <el-switch v-model="form.amp" />
+          </el-form-item>
+        </el-col>
+      </el-row>
+      <el-divider content-position="left">早停策略</el-divider>
+      <el-row :gutter="16">
+        <el-col :span="8">
+          <el-form-item label="启用早停">
+            <el-switch v-model="form.early_stop_enabled" />
+          </el-form-item>
+        </el-col>
+        <el-col :span="16">
+          <el-form-item label="耐心轮数（Val Loss 连续多少轮不降则停止）">
+            <el-input-number v-model="form.early_stop_patience" :min="3" :max="50"
+                             :disabled="!form.early_stop_enabled" style="width:100%" />
+          </el-form-item>
+        </el-col>
+      </el-row>
+    </el-form>
+  `,
+  data() {
+    return {
+      configs: [],
+      form: {
+        name: '',
+        model_config: 'configs/models/retinanet.yaml',
+        epochs: 50,
+        batch_size: 16,
+        lr: '1e-4',
+        weight_decay: '1e-4',
+        image_size: 640,
+        amp: true,
+        early_stop_enabled: false,
+        early_stop_patience: 10,
+      }
+    }
+  },
+  watch: {
+    form: {
+      handler(val) { this.$emit('update:modelValue', { ...val }) },
+      deep: true,
+    }
+  },
+  async created() {
+    try {
+      const resp = await fetch('/api/configs')
+      this.configs = await resp.json()
+    } catch(e) { console.error(e) }
+    this.$emit('update:modelValue', { ...this.form })
+  }
+}

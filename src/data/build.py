@@ -11,6 +11,7 @@ from torch.utils.data import DataLoader
 
 from .dataset import CottonDataset
 from .transforms import get_train_transforms, get_eval_transforms
+from .augmentation import DetectionAugment
 
 
 def _collate_fn(batch: list[dict[str, Any]]) -> dict[str, Any]:
@@ -45,12 +46,15 @@ def build_dataset(
         if is_train
         else get_eval_transforms(size=image_size)
     )
+    augment = DetectionAugment() if is_train else None
+
     return CottonDataset(
         data_root=data_root,
         split=split,
         class_names=class_names,
         split_dir=split_dir,
         transform=transform,
+        augment=augment,
         normalize_bbox=True,
     )
 

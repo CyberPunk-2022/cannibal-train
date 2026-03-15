@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>棉花异纤检测 - 训练看板</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/element-plus/dist/index.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/element-plus/theme-chalk/dark/css-vars.css" />
+  <link rel="stylesheet" href="/static/css/style.css" />
+</head>
+<body>
+  <div id="app">
+    <el-config-provider :locale="zhCn">
+      <el-container class="app-container">
+        <el-header class="app-header">
+          <div class="header-left">
+            <h1 class="app-title" @click="$router.push('/')">
+              <span class="title-icon">◉</span> 棉花异纤检测 · 训练看板
+            </h1>
+          </div>
+          <div class="header-nav">
+            <el-menu mode="horizontal" :default-active="activeRoute" router :ellipsis="false">
+              <el-menu-item index="/">任务列表</el-menu-item>
+              <el-menu-item index="/create">新建任务</el-menu-item>
+              <el-menu-item index="/compare">模型对比</el-menu-item>
+            </el-menu>
+          </div>
+          <div class="header-right">
+            <el-dropdown trigger="click" @command="setTheme">
+              <el-button text>
+                <el-icon size="18"><component :is="themeIcon" /></el-icon>
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="light" :class="{active: themeMode==='light'}">
+                    <el-icon><Sunny /></el-icon> 浅色
+                  </el-dropdown-item>
+                  <el-dropdown-item command="dark" :class="{active: themeMode==='dark'}">
+                    <el-icon><Moon /></el-icon> 深色
+                  </el-dropdown-item>
+                  <el-dropdown-item command="auto" :class="{active: themeMode==='auto'}">
+                    <el-icon><Monitor /></el-icon> 跟随系统
+                  </el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+          </div>
+        </el-header>
+        <el-main class="app-main">
+          <router-view></router-view>
+        </el-main>
+      </el-container>
+    </el-config-provider>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/vue@3/dist/vue.global.prod.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/vue-router@4/dist/vue-router.global.prod.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/element-plus/dist/index.full.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/element-plus/dist/locale/zh-cn.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@element-plus/icons-vue/dist/index.iife.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/sortablejs@1/Sortable.min.js"></script>
+
+  <script src="/static/js/components/MetricsChart.js"></script>
+  <script src="/static/js/components/LogViewer.js"></script>
+  <script src="/static/js/components/ConfigForm.js"></script>
+  <script src="/static/js/views/TaskList.js"></script>
+  <script src="/static/js/views/TaskCreate.js"></script>
+  <script src="/static/js/views/TaskDetail.js"></script>
+  <script src="/static/js/views/ModelCompare.js"></script>
+  <script src="/static/js/app.js"></script>
+</body>
+</html>

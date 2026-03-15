@@ -6,6 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable
 
+import numpy as np
 import torch
 from torch.utils.data import Dataset
 from PIL import Image
@@ -26,6 +27,7 @@ class CottonDataset(Dataset[dict[str, Any]]):
             class_names: list[str],
             split_dir: str | Path,
             transform: Callable[[Image.Image], torch.Tensor] | None = None,
+            augment: Callable[[Image.Image, np.ndarray], tuple[Image.Image, np.ndarray]] | None = None,
             normalize_bbox: bool = True,
     ) -> None:
         """
@@ -37,6 +39,7 @@ class CottonDataset(Dataset[dict[str, Any]]):
         self.class_names = class_names
         self.split_dir = Path(split_dir)
         self.transform = transform
+        self.augment = augment
         self.normalize_bbox = normalize_bbox
 
         list_file = self.split_dir / f"{split}.txt"
@@ -75,9 +78,14 @@ class CottonDataset(Dataset[dict[str, Any]]):
         boxes = ann["boxes"]
         labels = ann["labels"]
 
+        boxes_arr = np.array(boxes, dtype=np.float32) if boxes else np.zeros((0, 4), dtype=np.float32)
+
+        if self.augment is not None:
+            img, boxes_arr = self.augment(img, boxes_arr)
+
         if self.transform is not None:
             img = self.transform(img)
-        boxes_t = torch.tensor(boxes, dtype=torch.float32) if boxes else torch.zeros(0, 4)
+        boxes_t = torch.from_numpy(boxes_arr).float() if boxes_arr.shape[0] > 0 else torch.zeros(0, 4)
         labels_t = torch.tensor(labels, dtype=torch.long) if labels else torch.zeros(0, dtype=torch.long)
 
         return {

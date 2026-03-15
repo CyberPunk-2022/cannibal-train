@@ -1,0 +1,183 @@
+/**
+ * 模型对比页：选择多个已完成任务，表格 + 雷达图对比。
+ */
+const ModelCompare = {
+  components: { MetricsChart },
+  template: `
+    <div>
+      <h2 style="font-size:20px;font-weight:600;margin-bottom:20px;">模型对比</h2>
+
+      <el-card shadow="never" style="margin-bottom:20px;">
+        <el-select v-model="selected" multiple placeholder="选择要对比的任务" style="width:100%;" filterable>
+          <el-option v-for="t in completedTasks" :key="t.id" :label="t.name" :value="t.id" />
+        </el-select>
+        <el-button type="primary" style="margin-top:12px;" @click="loadComparison" :loading="loading"
+                   :disabled="selected.length < 1">
+          加载对比
+        </el-button>
+      </el-card>
+
+      <div v-if="compareData.length">
+        <!-- 汇总表格 -->
+        <el-card shadow="never" style="margin-bottom:20px;">
+          <template #header><span style="font-weight:600;">指标对比</span></template>
+          <el-table :data="compareData" border stripe>
+            <el-table-column prop="name" label="任务名" min-width="160" />
+            <el-table-column prop="mAP" label="mAP" width="100" />
+            <el-table-column prop="AP50" label="AP50" width="100" />
+            <el-table-column prop="AP75" label="AP75" width="100" />
+            <el-table-column prop="precision" label="Precision" width="100" />
+            <el-table-column prop="recall" label="Recall" width="100" />
+            <el-table-column prop="epochs" label="Epochs" width="80" />
+          </el-table>
+        </el-card>
+
+        <!-- Loss 对比曲线 -->
+        <div class="charts-row" v-if="lossChartSeries.length">
+          <div class="chart-box">
+            <metrics-chart
+              title="Train Loss 对比"
+              :x-data="maxEpochs"
+              :series="trainLossSeries"
+              y-axis-name="Loss"
+            />
+          </div>
+          <div class="chart-box">
+            <metrics-chart
+              title="Val Loss 对比"
+              :x-data="maxEpochs"
+              :series="valLossSeries"
+              y-axis-name="Loss"
+            />
+          </div>
+        </div>
+
+        <!-- 雷达图 -->
+        <el-card shadow="never" v-if="radarReady" style="margin-top:20px;">
+          <template #header><span style="font-weight:600;">各类别 AP50 雷达图</span></template>
+          <div ref="radarEl" class="compare-chart"></div>
+        </el-card>
+      </div>
+
+      <div v-else-if="!loading" class="empty-state">
+        <el-empty description="请选择已完成的任务进行对比" />
+      </div>
+    </div>
+  `,
+  data() {
+    return {
+      tasks: [],
+      selected: [],
+      compareData: [],
+      metricsMap: {},
+      loading: false,
+      radarChart: null,
+      radarReady: false,
+    }
+  },
+  computed: {
+    completedTasks() {
+      return this.tasks.filter(t => ['completed', 'stopped'].includes(t.status))
+    },
+    lossChartSeries() {
+      return Object.keys(this.metricsMap).length > 0 ? [1] : []
+    },
+    maxEpochs() {
+      let max = 0
+      for (const ms of Object.values(this.metricsMap)) {
+        if (ms.length > max) max = ms.length
+      }
+      return Array.from({ length: max }, (_, i) => i + 1)
+    },
+    trainLossSeries() {
+      return this.selected.map(id => {
+        const t = this.tasks.find(x => x.id === id)
+        return { name: t?.name || id, data: (this.metricsMap[id] || []).map(m => m.train_loss) }
+      })
+    },
+    valLossSeries() {
+      return this.selected.map(id => {
+        const t = this.tasks.find(x => x.id === id)
+        return { name: t?.name || id, data: (this.metricsMap[id] || []).map(m => m.val_loss) }
+      })
+    },
+  },
+  async created() {
+    try {
+      const resp = await fetch('/api/tasks')
+      this.tasks = await resp.json()
+    } catch (e) {}
+  },
+  beforeUnmount() {
+    if (this.radarChart) this.radarChart.dispose()
+  },
+  methods: {
+    async loadComparison() {
+      this.loading = true
+      this.compareData = []
+      this.metricsMap = {}
+      this.radarReady = false
+
+      try {
+        const allClassAps = []
+
+        for (const id of this.selected) {
+          const task = this.tasks.find(t => t.id === id)
+          if (!task) continue
+
+          const [metricsResp, evalResp] = await Promise.all([
+            fetch('/api/metrics/' + id),
+            fetch('/api/inference/' + id + '?max_images=0').catch(() => null),
+          ])
+          const metrics = metricsResp.ok ? await metricsResp.json() : []
+          this.metricsMap[id] = metrics
+
+          let evalMetrics = task.eval_metrics || {}
+          if (evalResp && evalResp.ok) {
+            const d = await evalResp.json()
+            evalMetrics = d.metrics || {}
+          }
+
+          this.compareData.push({
+            name: task.name,
+            mAP: (evalMetrics.mAP ?? 0).toFixed(4),
+            AP50: (evalMetrics.AP50 ?? 0).toFixed(4),
+            AP75: (evalMetrics.AP75 ?? 0).toFixed(4),
+            precision: (evalMetrics.precision ?? 0).toFixed(4),
+            recall: (evalMetrics.recall ?? 0).toFixed(4),
+            epochs: task.current_epoch || task.total_epochs,
+          })
+
+          if (evalMetrics.per_class) allClassAps.push({ name: task.name, per_class: evalMetrics.per_class })
+        }
+
+        if (allClassAps.length) {
+          this.radarReady = true
+          this.$nextTick(() => this.drawRadar(allClassAps))
+        }
+      } catch (e) {
+        console.error(e)
+      } finally {
+        this.loading = false
+      }
+    },
+    drawRadar(data) {
+      if (!this.$refs.radarEl) return
+      if (this.radarChart) this.radarChart.dispose()
+      this.radarChart = echarts.init(this.$refs.radarEl)
+
+      const classNames = Object.keys(data[0].per_class)
+      const indicator = classNames.map(c => ({ name: c, max: 1 }))
+      const seriesData = data.map(d => ({
+        name: d.name,
+        value: classNames.map(c => d.per_class[c]?.AP50 ?? 0),
+      }))
+
+      this.radarChart.setOption({
+        legend: { bottom: 0 },
+        radar: { indicator, radius: '65%' },
+        series: [{ type: 'radar', data: seriesData }],
+      })
+    },
+  }
+}

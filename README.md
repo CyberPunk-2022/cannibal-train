@@ -71,6 +71,41 @@ python scripts/verify_data.py --config configs/data/default.yaml --split train -
   ```
 - 代码结构：`src/evaluation/metrics.py`（指标）、`evaluator.py`（评估流程）、`visualize.py`（画框与对比表）。
 
+## 训练看板（Web Dashboard）
+
+基于 FastAPI + Vue 3 + Element Plus + ECharts 的轻量 Web 看板，支持：
+
+- **新建训练任务**：可视化配置参数，一键启动或加入队列
+- **训练队列**：多任务自动排队，前一个完成后自动启动下一个；可拖拽调整队列顺序
+- **实时监控**：Loss 曲线、学习率、进度条、日志流实时更新
+- **Early Stopping**：创建任务时可选开启，设置 patience 轮数
+- **数据增强**：训练时自动应用随机翻转、色彩抖动、高斯模糊
+- **预测可视化**：加载 checkpoint 推理，展示检测框叠加图
+- **模型对比**：多任务指标表格 + 雷达图对比各类别 AP
+- **主题切换**：浅色 / 深色 / 跟随系统
+- **进程独立**：关闭看板不影响正在训练的任务，重启后自动恢复状态
+
+### 启动
+
+```bash
+conda activate cotton
+pip install -r requirements.txt
+python scripts/dashboard.py
+```
+
+默认端口 8003，浏览器打开 `http://127.0.0.1:8003` 即可使用。可通过 `--port` 指定其他端口。
+
+### 代码结构
+
+- `src/dashboard/app.py`：FastAPI 应用入口，任务状态恢复
+- `src/dashboard/api/`：REST 路由（任务 CRUD、队列排序、指标查询、推理可视化）+ WebSocket
+- `src/dashboard/core/db.py`：JSON 文件持久化（任务元数据）
+- `src/dashboard/core/manager.py`：训练子进程管理、自动队列调度
+- `src/dashboard/core/monitor.py`：指标文件轮询 + WebSocket 推送
+- `src/dashboard/static/`：前端 SPA（Vue 3 + Element Plus + ECharts + SortableJS，CDN 加载，无需 Node.js）
+- `scripts/dashboard.py`：启动入口
+- `src/training/metrics_logger.py`：训练时逐 epoch 写入 JSONL 指标文件
+
 ## 后续
 
 - 第四步：推理与桌面端展示（PyQt/Tkinter + OpenCV，见 `docs/软件详设方案.md`）。

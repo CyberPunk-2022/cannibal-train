@@ -1,0 +1,179 @@
+"""
+FastAPI 应用入口：组装路由、初始化核心服务、挂载静态文件。
+"""
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, AsyncGenerator
+
+from fastapi import FastAPI, HTTPException
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
+
+import os
+import logging
+
+from .core.db import TaskStore
+from .core.manager import TaskManager
+from .core.monitor import MetricsMonitor
+from .api import tasks as tasks_api
+from .api import metrics as metrics_api
+from .api import ws as ws_api
+from .api import inference as inference_api
+
+logger = logging.getLogger("dashboard")
+
+STATIC_DIR = Path(__file__).parent / "static"
+
+
+def create_app(project_root: str | Path, data_dir: str | Path | None = None) -> FastAPI:
+    root = Path(project_root)
+    if data_dir is None:
+        data_dir = root / "output" / "dashboard"
+
+    store = TaskStore(data_dir)
+    manager = TaskManager(store, root)
+    monitor = MetricsMonitor(poll_interval=1.5)
+    monitor.set_store(store)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+        async def on_metrics(task_id: str, record: dict[str, Any]) -> None:
+            store.update_task(task_id, current_epoch=record.get("epoch", 0))
+            await ws_api.broadcast(task_id, {"type": "metrics", "data": record})
+
+        monitor.on_new_metrics(on_metrics)
+
+        _reconcile_tasks(store)
+
+        def _on_auto_start(task_id: str, metrics_log: str) -> None:
+            monitor.watch(task_id, metrics_log)
+
+        manager.on_task_started(_on_auto_start)
+
+        for t in store.list_tasks():
+            if t["status"] == "running":
+                monitor.watch(t["id"], t["metrics_log"])
+
+        has_running = any(t["status"] == "running" for t in store.list_tasks())
+        if not has_running:
+            manager._start_next_queued()
+
+        await monitor.start()
+        yield
+        await monitor.stop()
+        manager.cleanup()
+
+    app = FastAPI(title="棉花异纤检测 - 训练看板", lifespan=lifespan)
+
+    tasks_api.init(store, manager)
+    metrics_api.init(store)
+    inference_api.init(store, root)
+
+    app.include_router(tasks_api.router)
+    app.include_router(metrics_api.router)
+    app.include_router(ws_api.router)
+    app.include_router(inference_api.router)
+
+    @app.post("/api/tasks/{task_id}/start")
+    def start_task(task_id: str) -> dict[str, Any]:
+        task = store.get_task(task_id)
+        if task is None:
+            raise HTTPException(404, "任务不存在")
+        if task["status"] == "running":
+            raise HTTPException(400, "任务已在运行中")
+
+        running = [t for t in store.list_tasks() if t["status"] == "running"]
+        if running:
+            import time as _time
+            store.update_task(task_id, status="queued",
+                              queue_order=int(_time.time() * 1000))
+            return store.get_task(task_id)
+
+        result = manager.start_task(task_id)
+        if result is None:
+            raise HTTPException(500, "启动任务失败")
+        monitor.watch(task_id, result["metrics_log"])
+        return result
+
+    @app.get("/api/configs")
+    def list_configs() -> list[dict[str, str]]:
+        configs_dir = root / "configs" / "models"
+        results = []
+        if configs_dir.exists():
+            for f in sorted(configs_dir.glob("*.yaml")):
+                results.append({"path": f.relative_to(root).as_posix(), "name": f.stem})
+        return results
+
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    @app.get("/")
+    async def index() -> FileResponse:
+        return FileResponse(str(STATIC_DIR / "index.html"))
+
+    return app
+
+
+def _reconcile_tasks(store: TaskStore) -> None:
+    """看板启动时检查所有 running 状态的任务，恢复真实状态。
+
+    因为 Windows 上 PID 会被快速复用，不能仅靠 PID 存活判断。
+    额外检查 metrics/log 文件是否近期有更新来辅助判断。
+    """
+    import time
+    from src.training.metrics_logger import MetricsLogger
+    from datetime import datetime, timezone
+
+    STALE_SECONDS = 120
+
+    for task in store.list_tasks():
+        if task["status"] != "running":
+            continue
+
+        pid = task.get("pid")
+        pid_alive = _is_pid_alive(pid) if pid else False
+
+        metrics_path = Path(task["metrics_log"])
+        log_path = Path(task["train_log"])
+        recently_updated = False
+        for p in (metrics_path, log_path):
+            if p.exists():
+                age = time.time() - p.stat().st_mtime
+                if age < STALE_SECONDS:
+                    recently_updated = True
+                    break
+
+        if pid_alive and recently_updated:
+            logger.info("任务 %s (PID %s) 仍在运行，继续监控", task["id"], pid)
+            continue
+
+        ml = MetricsLogger(task["metrics_log"])
+        rows = ml.read_all()
+
+        if rows:
+            last = rows[-1]
+            epoch = last.get("epoch", 0)
+            total = last.get("total_epochs", task.get("total_epochs", 0))
+            early_stopped = last.get("early_stopped", False)
+            new_status = "completed" if (epoch >= total or early_stopped) else "stopped"
+        else:
+            new_status = "stopped"
+
+        store.update_task(
+            task["id"],
+            status=new_status,
+            current_epoch=rows[-1].get("epoch", 0) if rows else task.get("current_epoch", 0),
+            finished_at=datetime.now(timezone.utc).isoformat(),
+        )
+        logger.info("任务 %s 状态恢复为 %s (epoch %s)",
+                     task["id"], new_status,
+                     rows[-1].get("epoch", "?") if rows else "?")
+
+
+def _is_pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except (OSError, ProcessLookupError):
+        return False
