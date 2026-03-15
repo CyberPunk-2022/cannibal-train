@@ -1,6 +1,7 @@
-# cotton_cv — 第一步数据层依赖
+# cotton_cv — 依赖清单
 # 训练环境：conda env cotton，Python 3.13，PyTorch 已单独安装
 
+# ---- 核心训练 ----
 torch>=2.0.0
 torchvision>=0.15.0
 numpy>=1.24.0
@@ -8,3 +9,7 @@ Pillow>=9.0.0
 PyYAML>=6.0
 opencv-python>=4.8.0
 tqdm>=4.65.0
+
+# ---- 训练看板 ----
+fastapi>=0.110.0
+uvicorn[standard]>=0.29.0

@@ -17,7 +17,7 @@ ROOT = common.setup_path()
 
 from src.data import build_dataloader
 from src.models import build_model
-from src.training import run_train_epoch, run_val_epoch, save_checkpoint, load_checkpoint
+from src.training import run_train_epoch, run_val_epoch, save_checkpoint, load_checkpoint, MetricsLogger
 from src.utils import get_logger, init_logging, merge_config
 
 logger = get_logger(__name__)
@@ -29,15 +29,22 @@ def main() -> None:
     parser.add_argument("--config", type=str, default="configs/models/retinanet.yaml")
     parser.add_argument("--resume", type=str, default=None, help="Checkpoint path to resume from")
     parser.add_argument("--epochs", type=int, default=None, help="Override epochs (e.g. 3 for quick test)")
+    parser.add_argument("--metrics-log", type=str, default=None,
+                        help="Path to JSONL metrics log (used by dashboard)")
+    parser.add_argument("--early-stop", type=int, default=0,
+                        help="Early stop patience (0=disabled). Stop if val_loss has not improved for N epochs.")
     args = parser.parse_args()
 
     with open(args.config, encoding="utf-8") as f:
         train_cfg = yaml.safe_load(f)
     data_config_path = train_cfg.get("data_config", "configs/data/default.yaml")
     data_path = ROOT / data_config_path
-    with open(data_path, encoding="utf-8") as f:
-        data_cfg = yaml.safe_load(f)
-    cfg = merge_config(train_cfg, data_cfg)
+    if data_path.exists():
+        with open(data_path, encoding="utf-8") as f:
+            data_cfg = yaml.safe_load(f)
+        cfg = merge_config(train_cfg, data_cfg)
+    else:
+        cfg = train_cfg
 
     seed = cfg.get("train", {}).get("seed", 42)
     random.seed(seed)
@@ -95,6 +102,12 @@ def main() -> None:
     amp = train_opts.get("amp", True)
     grad_clip = train_opts.get("grad_clip_norm", 0.1)
 
+    metrics_log_path = args.metrics_log or str(out_dir / "metrics.jsonl")
+    ml = MetricsLogger(metrics_log_path)
+
+    early_stop_patience = args.early_stop or train_opts.get("early_stop_patience", 0)
+    no_improve_count = 0
+
     for epoch in range(start_epoch, epochs):
         train_losses = run_train_epoch(
             model,
@@ -108,20 +121,43 @@ def main() -> None:
         )
         scheduler.step()
         val_loss = run_val_epoch(model, val_loader, device, image_size=image_size, num_classes=num_classes)
+        current_lr = optimizer.param_groups[0]["lr"]
         logger.info(
             "Epoch %d/%d  train_loss=%.4f  val_loss=%.4f  lr=%.2e",
-            epoch + 1,
-            epochs,
-            train_losses["loss"],
-            val_loss,
-            optimizer.param_groups[0]["lr"],
+            epoch + 1, epochs, train_losses["loss"], val_loss, current_lr,
         )
-        if save_best and val_loss < best_val_loss:
+
+        is_best = save_best and val_loss < best_val_loss
+        if is_best:
             best_val_loss = val_loss
+            no_improve_count = 0
             save_checkpoint(out_dir / "best.pth", model, epoch, optimizer=optimizer, scheduler=scheduler, extra={"val_loss": val_loss})
             logger.info("Saved best checkpoint (val_loss=%.4f)", val_loss)
+        else:
+            no_improve_count += 1
         if save_last and ((epoch + 1) % save_interval == 0 or epoch + 1 == epochs):
             save_checkpoint(out_dir / "last.pth", model, epoch, optimizer=optimizer, scheduler=scheduler, extra={"val_loss": val_loss})
+
+        early_stopped = (early_stop_patience > 0 and no_improve_count >= early_stop_patience)
+
+        ml.log({
+            "epoch": epoch + 1,
+            "total_epochs": epochs,
+            "train_loss": round(train_losses["loss"], 6),
+            "val_loss": round(val_loss, 6),
+            "lr": current_lr,
+            "best_val_loss": round(best_val_loss, 6),
+            "is_best": is_best,
+            "no_improve_count": no_improve_count,
+            "early_stopped": early_stopped,
+        })
+
+        if early_stopped:
+            logger.info(
+                "Early stopping: val_loss 连续 %d 轮未改善 (patience=%d)，停止训练。best_val_loss=%.4f",
+                no_improve_count, early_stop_patience, best_val_loss,
+            )
+            break
 
     logger.info("Training finished. Output dir: %s", out_dir)
 
