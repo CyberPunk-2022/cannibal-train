@@ -31,7 +31,7 @@ const TaskList = {
                  :data-id="t.id"
                  @click="$router.push('/task/' + t.id)">
               <div class="queue-item-drag" v-if="t.status === 'queued'">
-                <el-icon><DCaret /></el-icon>
+                <el-icon><Sort /></el-icon>
               </div>
               <div class="queue-item-body">
                 <div class="queue-item-name">{{ t.name }}</div>

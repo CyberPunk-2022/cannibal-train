@@ -48,6 +48,7 @@ const TaskCreate = {
         '  amp: ' + (f.amp !== false ? 'true' : 'false'),
         '  num_workers: 8',
         '  pin_memory: true',
+        '  augment: ' + (f.augment !== false ? 'true' : 'false'),
         '  early_stop_patience: ' + (f.early_stop_enabled ? (f.early_stop_patience || 10) : '0  # 已关闭'),
         '',
         'optimizer:',
@@ -98,6 +99,7 @@ const TaskCreate = {
               epochs: f.epochs || 50,
               batch_size: f.batch_size || 16,
               amp: f.amp !== false,
+              augment: f.augment !== false,
               early_stop_patience: f.early_stop_enabled ? (f.early_stop_patience || 10) : 0,
             },
             optimizer: {

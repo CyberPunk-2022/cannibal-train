@@ -1,7 +1,8 @@
 """
 训练任务管理器：通过 subprocess 启动/停止训练脚本，维护进程生命周期。
 同一时间只允许一个训练任务处于 running 状态（单 GPU 场景）。
-支持排队：任务完成后自动启动下一个 pending 任务。
+支持排队：任务完成后自动启动下一个 queued 任务。
+定时巡检孤儿任务（看板重启后遗留的 running 任务）。
 """
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -47,6 +49,10 @@ class TaskManager:
         out_dir.mkdir(parents=True, exist_ok=True)
 
         cfg = task["config"]
+        cfg.setdefault("output", {})
+        cfg["output"]["dir"] = str(out_dir)
+        cfg["output"]["exp_name"] = "."
+
         train_cfg = cfg.get("train", {})
         epochs = train_cfg.get("epochs", 50)
 
@@ -124,13 +130,19 @@ class TaskManager:
         """后台线程：等待子进程结束，更新任务状态，然后自动拉起队列中下一个任务。"""
         proc.wait()
         log_file.close()
+        self._procs.pop(task_id, None)
+
+        current = self.store.get_task(task_id)
+        if current and current["status"] == "stopped":
+            logger.info("任务 %s 已被手动停止，跳过状态覆盖", task_id)
+            self._start_next_queued()
+            return
+
         status = "completed" if proc.returncode == 0 else "failed"
         self.store.update_task(
             task_id, status=status,
             finished_at=datetime.now(timezone.utc).isoformat(),
         )
-        self._procs.pop(task_id, None)
-
         logger.info("任务 %s 已结束 (%s)，检查排队任务...", task_id, status)
         self._start_next_queued()
 
@@ -166,7 +178,93 @@ class TaskManager:
             last = rows[-1]
             self.store.update_task(task_id, current_epoch=last.get("epoch", 0))
 
+    # ---- 孤儿任务巡检 ----
+
+    def start_orphan_checker(self, interval: float = 10) -> None:
+        """启动后台线程，定期检查看板重启后遗留的 running 任务。"""
+        self._orphan_stop = threading.Event()
+        t = threading.Thread(target=self._orphan_check_loop, args=(interval,),
+                             daemon=True)
+        t.start()
+        self._orphan_thread = t
+
+    def stop_orphan_checker(self) -> None:
+        if hasattr(self, "_orphan_stop"):
+            self._orphan_stop.set()
+
+    def _orphan_check_loop(self, interval: float) -> None:
+        while not self._orphan_stop.is_set():
+            try:
+                self._check_orphaned_tasks()
+            except Exception:
+                logger.exception("孤儿任务巡检异常")
+            self._orphan_stop.wait(interval)
+
+    def _check_orphaned_tasks(self) -> None:
+        """检查状态为 running 但不在 _procs 中的任务（看板重启后遗留），
+        如果其进程已退出则更新状态。"""
+        for task in self.store.list_tasks():
+            if task["status"] != "running":
+                continue
+            if task["id"] in self._procs:
+                continue
+
+            pid = task.get("pid")
+            if pid and _is_pid_alive(pid):
+                continue
+
+            from src.training.metrics_logger import MetricsLogger
+            ml = MetricsLogger(task["metrics_log"])
+            rows = ml.read_all()
+
+            if rows:
+                last = rows[-1]
+                epoch = last.get("epoch", 0)
+                total = last.get("total_epochs", task.get("total_epochs", 0))
+                early_stopped = last.get("early_stopped", False)
+                new_status = "completed" if (epoch >= total or early_stopped) else "stopped"
+            else:
+                new_status = "stopped"
+
+            self.store.update_task(
+                task["id"],
+                status=new_status,
+                current_epoch=rows[-1].get("epoch", 0) if rows else task.get("current_epoch", 0),
+                finished_at=datetime.now(timezone.utc).isoformat(),
+            )
+            logger.info("孤儿任务 %s 状态更新为 %s", task["id"], new_status)
+
+            if new_status in ("completed", "stopped", "failed"):
+                self._start_next_queued()
+
     def cleanup(self) -> None:
         """看板关闭时释放引用，但不终止训练子进程，让其独立继续运行。"""
+        self.stop_orphan_checker()
         self._procs.clear()
         self._watchers.clear()
+
+
+def _is_pid_alive(pid: int) -> bool:
+    """检查指定 PID 的进程是否仍在运行。
+
+    注意：os.kill(pid, 0) 在 Windows 上会调用 TerminateProcess 杀掉进程，
+    绝对不能用。Windows 上通过 OpenProcess + GetExitCodeProcess 判断。
+    """
+    if sys.platform == "win32":
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if handle == 0:
+            return False
+        exit_code = ctypes.c_ulong()
+        kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code))
+        kernel32.CloseHandle(handle)
+        return exit_code.value == STILL_ACTIVE
+    else:
+        try:
+            os.kill(pid, 0)
+            return True
+        except (OSError, ProcessLookupError):
+            return False

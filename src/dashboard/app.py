@@ -60,6 +60,8 @@ def create_app(project_root: str | Path, data_dir: str | Path | None = None) -> 
         if not has_running:
             manager._start_next_queued()
 
+        manager.start_orphan_checker(interval=10)
+
         await monitor.start()
         yield
         await monitor.stop()
@@ -118,34 +120,19 @@ def create_app(project_root: str | Path, data_dir: str | Path | None = None) -> 
 def _reconcile_tasks(store: TaskStore) -> None:
     """看板启动时检查所有 running 状态的任务，恢复真实状态。
 
-    因为 Windows 上 PID 会被快速复用，不能仅靠 PID 存活判断。
-    额外检查 metrics/log 文件是否近期有更新来辅助判断。
+    核心原则：PID 存活 → 保持 running（交给孤儿巡检后续跟踪）。
+    PID 不存活 → 根据 metrics 判断是 completed 还是 stopped。
     """
-    import time
     from src.training.metrics_logger import MetricsLogger
     from datetime import datetime, timezone
-
-    STALE_SECONDS = 120
 
     for task in store.list_tasks():
         if task["status"] != "running":
             continue
 
         pid = task.get("pid")
-        pid_alive = _is_pid_alive(pid) if pid else False
-
-        metrics_path = Path(task["metrics_log"])
-        log_path = Path(task["train_log"])
-        recently_updated = False
-        for p in (metrics_path, log_path):
-            if p.exists():
-                age = time.time() - p.stat().st_mtime
-                if age < STALE_SECONDS:
-                    recently_updated = True
-                    break
-
-        if pid_alive and recently_updated:
-            logger.info("任务 %s (PID %s) 仍在运行，继续监控", task["id"], pid)
+        if pid and _is_pid_alive(pid):
+            logger.info("任务 %s (PID %s) 进程仍存活，保持 running", task["id"], pid)
             continue
 
         ml = MetricsLogger(task["metrics_log"])
@@ -166,14 +153,8 @@ def _reconcile_tasks(store: TaskStore) -> None:
             current_epoch=rows[-1].get("epoch", 0) if rows else task.get("current_epoch", 0),
             finished_at=datetime.now(timezone.utc).isoformat(),
         )
-        logger.info("任务 %s 状态恢复为 %s (epoch %s)",
-                     task["id"], new_status,
-                     rows[-1].get("epoch", "?") if rows else "?")
+        logger.info("任务 %s (PID %s 已退出) 状态恢复为 %s",
+                     task["id"], pid, new_status)
 
 
-def _is_pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-        return True
-    except (OSError, ProcessLookupError):
-        return False
+from .core.manager import _is_pid_alive

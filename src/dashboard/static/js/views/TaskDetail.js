@@ -79,6 +79,10 @@ const TaskDetail = {
               <el-descriptions-item label="AMP">{{ cfg.train?.amp ? '是' : '否' }}</el-descriptions-item>
               <el-descriptions-item label="优化器">{{ cfg.optimizer?.name }}</el-descriptions-item>
               <el-descriptions-item label="权重衰减">{{ cfg.optimizer?.weight_decay }}</el-descriptions-item>
+              <el-descriptions-item label="早停">{{ cfg.train?.early_stop_patience ? '开启 (patience=' + cfg.train.early_stop_patience + ')' : '关闭' }}</el-descriptions-item>
+              <el-descriptions-item label="数据增强">{{ cfg.train?.augment !== false ? '开启' : '关闭' }}</el-descriptions-item>
+              <el-descriptions-item label="Num Workers">{{ cfg.train?.num_workers ?? '-' }}</el-descriptions-item>
+              <el-descriptions-item label="Pin Memory">{{ cfg.train?.pin_memory ? '是' : '否' }}</el-descriptions-item>
             </el-descriptions>
           </el-tab-pane>
           <el-tab-pane label="预测可视化" name="pred">

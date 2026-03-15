@@ -56,12 +56,30 @@ const app = createApp({
       if (themeMode.value === 'auto') applyTheme('auto')
     }
 
+    let healthTimer = null
+
+    async function checkHealth() {
+      try {
+        const resp = await fetch('/api/tasks', { signal: AbortSignal.timeout(3000) })
+        if (!resp.ok) throw new Error()
+      } catch {
+        healthTimer = setInterval(async () => {
+          try {
+            const r = await fetch('/api/tasks', { signal: AbortSignal.timeout(3000) })
+            if (r.ok) { clearInterval(healthTimer); location.reload() }
+          } catch {}
+        }, 2000)
+      }
+    }
+
     onMounted(() => {
       applyTheme(themeMode.value)
       mediaQuery.addEventListener('change', onSystemChange)
+      checkHealth()
     })
     onUnmounted(() => {
       mediaQuery.removeEventListener('change', onSystemChange)
+      if (healthTimer) clearInterval(healthTimer)
     })
 
     return { activeRoute, zhCn, themeMode, themeIcon, setTheme }

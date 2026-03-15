@@ -46,7 +46,8 @@ def build_dataset(
         if is_train
         else get_eval_transforms(size=image_size)
     )
-    augment = DetectionAugment() if is_train else None
+    use_augment = is_train and cfg.get("train", {}).get("augment", True)
+    augment = DetectionAugment() if use_augment else None
 
     return CottonDataset(
         data_root=data_root,

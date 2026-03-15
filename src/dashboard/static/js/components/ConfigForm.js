@@ -57,6 +57,19 @@ const ConfigForm = {
           </el-form-item>
         </el-col>
       </el-row>
+      <el-divider content-position="left">数据增强</el-divider>
+      <el-row :gutter="16">
+        <el-col :span="8">
+          <el-form-item label="启用数据增强">
+            <el-switch v-model="form.augment" />
+          </el-form-item>
+        </el-col>
+        <el-col :span="16">
+          <div style="font-size:12px;color:#909399;line-height:1.6;padding-top:28px;">
+            随机水平/垂直翻转、色彩抖动、高斯模糊
+          </div>
+        </el-col>
+      </el-row>
       <el-divider content-position="left">早停策略</el-divider>
       <el-row :gutter="16">
         <el-col :span="8">
@@ -85,6 +98,7 @@ const ConfigForm = {
         weight_decay: '1e-4',
         image_size: 640,
         amp: true,
+        augment: true,
         early_stop_enabled: false,
         early_stop_patience: 10,
       }
