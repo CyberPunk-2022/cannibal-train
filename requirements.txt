@@ -10,6 +10,9 @@ PyYAML>=6.0
 opencv-python>=4.8.0
 tqdm>=4.65.0
 
+# ---- 多模型对比（YOLOv8 / RT-DETR）----
+ultralytics>=8.1.0
+
 # ---- 训练看板 ----
 fastapi>=0.110.0
 uvicorn[standard]>=0.29.0

@@ -1,5 +1,6 @@
 """
 TorchVision 目标检测模型封装：统一接口（训练 loss_dict / 推理 list[dict]）。
+支持 RetinaNet、FCOS 等 torchvision.models.detection 中的模型。
 """
 from __future__ import annotations
 
@@ -7,8 +8,13 @@ from typing import Any
 
 import torch
 import torch.nn as nn
-from torchvision.models.detection import retinanet_resnet50_fpn
+from torchvision.models.detection import retinanet_resnet50_fpn, fcos_resnet50_fpn
 from torchvision.models import ResNet50_Weights
+
+_FACTORY = {
+    "retinanet": retinanet_resnet50_fpn,
+    "fcos": fcos_resnet50_fpn,
+}
 
 
 class TorchVisionDetector(nn.Module):
@@ -18,8 +24,7 @@ class TorchVisionDetector(nn.Module):
     - 推理：forward(images) -> list[dict]，每 dict 含 boxes (xyxy pixel)、scores、labels (0-indexed)
     """
 
-    # 成员变量列在前面
-    backbone_name: str
+    model_name: str
     num_classes: int
     image_size: tuple[int, int]
     _model: nn.Module
@@ -29,15 +34,23 @@ class TorchVisionDetector(nn.Module):
         num_classes: int,
         image_size: tuple[int, int] = (640, 640),
         *,
+        model_name: str = "retinanet",
         pretrained_backbone: bool = True,
     ) -> None:
         super().__init__()
+        self.model_name = model_name
         self.num_classes = num_classes
         self.image_size = image_size
-        self.backbone_name = "resnet50_fpn"
-        # torchvision 的 num_classes 不含背景；仅 backbone 用 ImageNet 预训练
+
+        factory = _FACTORY.get(model_name)
+        if factory is None:
+            raise ValueError(
+                f"Unsupported torchvision model: {model_name}. "
+                f"Available: {list(_FACTORY.keys())}"
+            )
+
         weights_backbone = ResNet50_Weights.IMAGENET1K_V1 if pretrained_backbone else None
-        self._model = retinanet_resnet50_fpn(
+        self._model = factory(
             num_classes=num_classes,
             weights_backbone=weights_backbone,
         )

@@ -108,7 +108,20 @@ const ConfigForm = {
     form: {
       handler(val) { this.$emit('update:modelValue', { ...val }) },
       deep: true,
-    }
+    },
+    'form.model_config'(newPath) {
+      const cfg = this.configs.find(c => c.path === newPath)
+      if (cfg && cfg.defaults) {
+        const d = cfg.defaults
+        if (d.epochs != null) this.form.epochs = d.epochs
+        if (d.batch_size != null) this.form.batch_size = d.batch_size
+        if (d.lr != null) this.form.lr = String(d.lr)
+        if (d.weight_decay != null) this.form.weight_decay = String(d.weight_decay)
+        if (d.image_size != null) this.form.image_size = d.image_size
+        if (d.amp != null) this.form.amp = d.amp
+        this.form.name = cfg.name.toUpperCase() + ' 训练'
+      }
+    },
   },
   async created() {
     try {

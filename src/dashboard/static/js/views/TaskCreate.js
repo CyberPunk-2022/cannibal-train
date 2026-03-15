@@ -34,11 +34,13 @@ const TaskCreate = {
   computed: {
     yamlPreview() {
       const f = this.formData
+      const cfgPath = f.model_config || 'configs/models/retinanet.yaml'
+      const modelName = cfgPath.split('/').pop().replace('.yaml', '')
       return [
-        '# 训练配置预览',
+        '# 训练配置预览 (' + modelName + ')',
         '',
         'model:',
-        '  name: "retinanet"',
+        '  name: "' + modelName + '"',
         '  image_size: [' + (f.image_size || 640) + ', ' + (f.image_size || 640) + ']',
         '  pretrained_backbone: true',
         '',
@@ -92,7 +94,7 @@ const TaskCreate = {
       const f = this.formData
       try {
         const body = {
-          name: f.name || 'RetinaNet 训练',
+          name: f.name || '训练任务',
           model_config_path: f.model_config || 'configs/models/retinanet.yaml',
           overrides: {
             train: {

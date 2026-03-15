@@ -100,12 +100,33 @@ def create_app(project_root: str | Path, data_dir: str | Path | None = None) -> 
         return result
 
     @app.get("/api/configs")
-    def list_configs() -> list[dict[str, str]]:
+    def list_configs() -> list[dict[str, Any]]:
+        import yaml as _yaml
         configs_dir = root / "configs" / "models"
-        results = []
+        results: list[dict[str, Any]] = []
         if configs_dir.exists():
             for f in sorted(configs_dir.glob("*.yaml")):
-                results.append({"path": f.relative_to(root).as_posix(), "name": f.stem})
+                item: dict[str, Any] = {
+                    "path": f.relative_to(root).as_posix(),
+                    "name": f.stem,
+                }
+                try:
+                    with open(f, encoding="utf-8") as fp:
+                        cfg = _yaml.safe_load(fp) or {}
+                    train = cfg.get("train", {})
+                    opt = cfg.get("optimizer", {})
+                    mdl = cfg.get("model", {})
+                    item["defaults"] = {
+                        "epochs": train.get("epochs", 50),
+                        "batch_size": train.get("batch_size", 16),
+                        "lr": str(opt.get("lr", 1e-4)),
+                        "weight_decay": str(opt.get("weight_decay", 1e-4)),
+                        "image_size": mdl.get("image_size", [640, 640])[0],
+                        "amp": train.get("amp", True),
+                    }
+                except Exception:
+                    item["defaults"] = {}
+                results.append(item)
         return results
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

@@ -5,9 +5,12 @@ __pycache__/
 .idea
 .vscode
 *.pth
+# ultralytics 预训练权重（存放在 weights/，可删，会按需重新下载）
+weights/*.pt
 /data/images/*
 !/data/images/.gitkeep
 /data/splits/*
 !/data/splits/.gitkeep
 /data/extracted_images/*
 !/data/extracted_images/.gitkeep
+*.pt

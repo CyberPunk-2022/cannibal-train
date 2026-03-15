@@ -1,0 +1,35 @@
+# YOLOv8s 训练配置
+# 一阶段 anchor-free 检测器，ultralytics 实现，COCO 预训练
+
+data_config: "configs/data/default.yaml"
+
+model:
+  name: "yolov8s"                 # ultralytics 模型名（支持 yolov8n/s/m/l）
+  image_size: [640, 640]
+  pretrained_backbone: true       # 加载 COCO 预训练权重，自动重建分类头
+
+train:
+  batch_size: 16
+  epochs: 50
+  num_workers: 8
+  pin_memory: true
+  amp: true
+  grad_clip_norm: 10.0            # YOLOv8 默认梯度裁剪较宽松
+  seed: 42
+
+optimizer:
+  name: "adamw"
+  lr: 1.0e-3                      # ultralytics 默认 lr 较高
+  weight_decay: 5.0e-4
+
+scheduler:
+  name: "cosine"
+  warmup_epochs: 3
+  min_lr_ratio: 0.01
+
+output:
+  dir: "output"
+  exp_name: "yolov8s"
+  save_best: true
+  save_last: true
+  save_interval_epochs: 1

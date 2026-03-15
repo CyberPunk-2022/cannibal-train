@@ -5,7 +5,8 @@
 ## 环境
 
 - 环境：Python 3.13，PyTorch（含 CUDA）已安装。
-- 安装其余依赖：`pip install -r requirements.txt`
+- 安装依赖：`pip install -r requirements.txt`（含 torchvision、ultralytics 等；YOLOv8/RT-DETR 需 ultralytics）。
+- YOLOv8/RT-DETR 的预训练权重会下载到项目下的 **`weights/`** 目录（首次训练时自动创建）；若之前已下载到根目录的 `yolov8s.pt`、`rtdetr-l.pt`，可手动移到 `weights/` 后删除根目录副本。
 
 ## 第一步：数据层
 
@@ -40,20 +41,24 @@ python scripts/verify_data.py --config configs/data/default.yaml --split train -
 - `src/data/transforms.py`：Resize + 归一化（当前训练与验证一致）。
 - `src/data/build.py`：`build_dataset` / `build_dataloader`，从配置构建。
 
-## 第二步：训练（基线模型 + 闭环）
+## 第二步：训练（多模型 + 闭环）
 
-- 模型：当前支持 **RetinaNet**（torchvision），统一接口封装在 `src/models/`。
-- 配置：`configs/models/retinanet.yaml`（可改 batch_size、epochs、lr、output.dir 等）。
+- 模型：支持 **RetinaNet**、**FCOS**（torchvision）与 **YOLOv8**、**RT-DETR**（ultralytics），统一接口在 `src/models/`（`build_model` + 各 Detector 封装）。
+- 配置：`configs/models/` 下按模型分别配置：
+  - `retinanet.yaml`、`fcos.yaml`（一阶段检测）
+  - `yolov8.yaml`（YOLOv8s，默认 batch_size 16）
+  - `rtdetr.yaml`（RT-DETR-l，默认 batch_size 8，显存占用较大）
 - 训练（项目根目录下执行）：
   ```bash
   python scripts/train.py --config configs/models/retinanet.yaml
+  # 或 fcos / yolov8 / rtdetr
   ```
 - 断点续训：
   ```bash
   python scripts/train.py --config configs/models/retinanet.yaml --resume output/retinanet/last.pth
   ```
-- 输出：`output/retinanet/` 下生成 `best.pth`（验证 loss 最低）、`last.pth`（最新）。
-- 若训练中出现 `CUDA error: unknown error`（尤其在 torchvision 的 transform/resize_boxes 处），可先确认标注中无宽高为 0 的 box；定位真正报错位置时可设置环境变量再运行：`set CUDA_LAUNCH_BLOCKING=1`（Windows）或 `CUDA_LAUNCH_BLOCKING=1 python scripts/train.py ...`（Linux/Mac）。
+- 输出：各模型独立目录，如 `output/retinanet/`、`output/yolov8s/`，下含 `best.pth`、`last.pth`。
+- 若训练中出现 `CUDA error: unknown error`（尤其在 torchvision 的 transform/resize_boxes 处），可先确认标注中无宽高为 0 的 box；定位报错时可设置 `set CUDA_LAUNCH_BLOCKING=1`（Windows）或 `CUDA_LAUNCH_BLOCKING=1 python scripts/train.py ...`（Linux/Mac）。
 
 ## 第三步：评估与多模型对比
 
@@ -67,7 +72,7 @@ python scripts/verify_data.py --config configs/data/default.yaml --split train -
   ```
 - 多模型对比（多组 config + checkpoint，输出 Markdown 表格）：
   ```bash
-  python scripts/export_compare.py --split test --output output/compare.md --pairs "configs/models/retinanet.yaml,output/retinanet/best.pth"
+  python scripts/export_compare.py --split test --output output/compare.md --pairs "configs/models/retinanet.yaml,output/retinanet/best.pth" "configs/models/fcos.yaml,output/fcos/best.pth"
   ```
 - 代码结构：`src/evaluation/metrics.py`（指标）、`evaluator.py`（评估流程）、`visualize.py`（画框与对比表）。
 
@@ -84,6 +89,7 @@ python scripts/verify_data.py --config configs/data/default.yaml --split train -
 - **模型对比**：多任务指标表格 + 雷达图对比各类别 AP
 - **主题切换**：浅色 / 深色 / 跟随系统
 - **进程独立**：关闭看板不影响正在训练的任务，重启后自动恢复状态和断线重连
+- **删除任务**：删除任务时会同时删除该任务对应的输出目录（checkpoint、日志等）
 
 ### 启动
 

@@ -111,6 +111,14 @@ def delete_task(task_id: str) -> dict[str, str]:
         raise HTTPException(404, "任务不存在")
     if task["status"] in ("running", "queued"):
         _manager.stop_task(task_id)
+
+    import shutil
+    output_dir = task.get("output_dir")
+    if output_dir:
+        out_path = Path(output_dir)
+        if out_path.exists():
+            shutil.rmtree(out_path, ignore_errors=True)
+
     _store.delete_task(task_id)
     return {"detail": "已删除"}
 

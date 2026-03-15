@@ -1,0 +1,35 @@
+# RT-DETR-l 训练配置
+# Transformer 端到端检测器（无 NMS），ultralytics 实现
+
+data_config: "configs/data/default.yaml"
+
+model:
+  name: "rtdetr-l"                # ultralytics 模型名（支持 rtdetr-l / rtdetr-x）
+  image_size: [640, 640]
+  pretrained_backbone: true       # 加载 COCO 预训练权重，自动重建分类头
+
+train:
+  batch_size: 8                   # Transformer 结构显存占用较大，适当减小 batch_size
+  epochs: 50
+  num_workers: 8
+  pin_memory: true
+  amp: true
+  grad_clip_norm: 0.1
+  seed: 42
+
+optimizer:
+  name: "adamw"
+  lr: 1.0e-4
+  weight_decay: 1.0e-4
+
+scheduler:
+  name: "cosine"
+  warmup_epochs: 3
+  min_lr_ratio: 0.01
+
+output:
+  dir: "output"
+  exp_name: "rtdetr-l"
+  save_best: true
+  save_last: true
+  save_interval_epochs: 1

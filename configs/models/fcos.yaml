@@ -1,0 +1,35 @@
+# FCOS (Fully Convolutional One-Stage) 训练配置
+# Anchor-free 一阶段检测器，torchvision 实现
+
+data_config: "configs/data/default.yaml"
+
+model:
+  name: "fcos"
+  image_size: [640, 640]
+  pretrained_backbone: true
+
+train:
+  batch_size: 16
+  epochs: 50
+  num_workers: 8
+  pin_memory: true
+  amp: true
+  grad_clip_norm: 0.1
+  seed: 42
+
+optimizer:
+  name: "adamw"
+  lr: 2.0e-4                     # anchor-free 模型通常可用稍高学习率
+  weight_decay: 1.0e-4
+
+scheduler:
+  name: "cosine"
+  warmup_epochs: 2
+  min_lr_ratio: 0.01
+
+output:
+  dir: "output"
+  exp_name: "fcos"
+  save_best: true
+  save_last: true
+  save_interval_epochs: 1
