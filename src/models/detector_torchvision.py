@@ -64,12 +64,12 @@ class TorchVisionDetector(nn.Module):
             loss_dict = self._model(image_list, targets_0idx)
             return loss_dict
         out = self._model(image_list)
-        # 转为统一格式：labels 改为 0-indexed
         result: list[dict[str, Any]] = []
         for d in out:
             boxes = d["boxes"]
             scores = d["scores"]
-            labels = d["labels"].to(torch.int64) - 1  # 1-indexed -> 0-indexed
+            # 内部模型训练时用的是 0-indexed labels，推理输出也是 0-indexed，无需再减 1
+            labels = d["labels"].to(torch.int64)
             result.append({"boxes": boxes, "scores": scores, "labels": labels})
         return result
 

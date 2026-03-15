@@ -5,5 +5,9 @@ __pycache__/
 .idea
 .vscode
 *.pth
-/data/images/
-/data/splits/
+/data/images/*
+!/data/images/.gitkeep
+/data/splits/*
+!/data/splits/.gitkeep
+/data/extracted_images/*
+!/data/extracted_images/.gitkeep

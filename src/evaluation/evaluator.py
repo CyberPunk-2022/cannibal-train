@@ -32,6 +32,7 @@ def run_evaluation(
     """
     在 loader 上跑推理，收集每张图的预测与 GT（归一化 0~1 的 boxes，0-indexed labels）。
     返回 (preds, gts, image_paths)，前两者为 list 长度=总图数，image_paths 为每图路径。
+    torchvision 检测模型 postprocess 已把框映射回输入尺寸，用 image_size 归一化即可。
     """
     model.eval()
     h, w = image_size[0], image_size[1]
@@ -40,10 +41,17 @@ def run_evaluation(
     preds: list[dict[str, Any]] = []
     gts: list[dict[str, Any]] = []
     image_paths: list[str] = []
+    _logged_input_stats = False
 
     with torch.no_grad():
         for batch in tqdm(loader, desc="Eval", unit="batch"):
             images = batch["images"].to(device)
+            if not _logged_input_stats:
+                logger.info(
+                    "Input tensor stats: shape=%s, min=%.4f, max=%.4f, mean=%.4f",
+                    list(images.shape), images.min().item(), images.max().item(), images.mean().item(),
+                )
+                _logged_input_stats = True
             boxes_batch = batch["boxes"]
             labels_batch = batch["labels"]
             paths_batch = batch.get("image_paths", [""] * images.size(0))
@@ -77,6 +85,34 @@ def run_evaluation(
                     "labels": b_labels.long(),
                 })
                 image_paths.append(paths_batch[i] if i < len(paths_batch) else "")
+
+    # 诊断日志
+    total_pred_boxes = sum(p["boxes"].numel() // 4 for p in preds)
+    total_gt_boxes = sum(g["boxes"].numel() // 4 for g in gts)
+    pred_labels_all = torch.cat([p["labels"] for p in preds if p["labels"].numel() > 0]) if total_pred_boxes > 0 else torch.tensor([])
+    gt_labels_all = torch.cat([g["labels"] for g in gts if g["labels"].numel() > 0]) if total_gt_boxes > 0 else torch.tensor([])
+    pred_scores_all = torch.cat([p["scores"] for p in preds if p["scores"].numel() > 0]) if total_pred_boxes > 0 else torch.tensor([])
+    logger.info(
+        "Eval diagnosis: %d images, %d pred boxes, %d gt boxes",
+        len(preds), total_pred_boxes, total_gt_boxes,
+    )
+    if total_pred_boxes > 0:
+        logger.info(
+            "  Pred labels unique=%s, scores min=%.4f max=%.4f mean=%.4f",
+            pred_labels_all.unique().tolist(),
+            pred_scores_all.min().item(), pred_scores_all.max().item(), pred_scores_all.mean().item(),
+        )
+        sample_pred = next(p for p in preds if p["boxes"].numel() > 0)
+        logger.info("  Sample pred box (normalized): %s", sample_pred["boxes"][0].tolist())
+    else:
+        logger.info("  NO predictions at all (score_threshold=%.4f)", score_threshold)
+    if total_gt_boxes > 0:
+        logger.info("  GT labels unique=%s", gt_labels_all.unique().tolist())
+        sample_gt = next(g for g in gts if g["boxes"].numel() > 0)
+        logger.info("  Sample GT box (normalized): %s", sample_gt["boxes"][0].tolist())
+    else:
+        logger.info("  NO ground truth boxes")
+    logger.info("  Normalize scale: image_size=%s", image_size)
 
     return preds, gts, image_paths
 

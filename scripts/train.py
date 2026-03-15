@@ -28,6 +28,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=str, default="configs/models/retinanet.yaml")
     parser.add_argument("--resume", type=str, default=None, help="Checkpoint path to resume from")
+    parser.add_argument("--epochs", type=int, default=None, help="Override epochs (e.g. 3 for quick test)")
     args = parser.parse_args()
 
     with open(args.config, encoding="utf-8") as f:
@@ -75,7 +76,7 @@ def main() -> None:
     opt_cfg = cfg.get("optimizer", {})
     lr = opt_cfg.get("lr", 1e-4)
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=opt_cfg.get("weight_decay", 1e-4))
-    epochs = train_opts.get("epochs", 50)
+    epochs = args.epochs if args.epochs is not None else train_opts.get("epochs", 50)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=lr * 0.01)
 
     start_epoch = 0

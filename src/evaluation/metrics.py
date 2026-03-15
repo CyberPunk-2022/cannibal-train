@@ -78,7 +78,8 @@ def _area_under_pr(p: list[float] | list[int], r: list[float] | list[int]) -> fl
     idx = np.argsort(r_arr)
     r_arr = r_arr[idx]
     p_arr = p_arr[idx]
-    return float(np.trapz(p_arr, r_arr))
+    _trapz = getattr(np, "trapezoid", None) or np.trapz
+    return float(_trapz(p_arr, r_arr))
 
 
 def compute_detection_metrics(
