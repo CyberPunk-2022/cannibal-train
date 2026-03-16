@@ -16,11 +16,12 @@ function applyTheme(mode) {
   document.documentElement.classList.toggle('dark', dark)
 }
 
+const Fallback = { template: '<div style="padding:24px;">页面加载失败，请刷新重试</div>' }
 const routes = [
-  { path: '/', component: TaskList },
-  { path: '/create', component: TaskCreate },
-  { path: '/task/:id', component: TaskDetail },
-  { path: '/compare', component: ModelCompare },
+  { path: '/', component: TaskList || Fallback },
+  { path: '/create', component: TaskCreate || Fallback },
+  { path: '/task/:id', component: TaskDetail || Fallback },
+  { path: '/compare', component: ModelCompare || Fallback },
 ]
 
 const router = createRouter({
@@ -35,7 +36,7 @@ const app = createApp({
       if (route.path.startsWith('/task/')) return '/'
       return route.path
     })
-    const zhCn = ElementPlusLocaleZhCn
+    const zhCn = typeof ElementPlusLocaleZhCn !== 'undefined' ? ElementPlusLocaleZhCn : {}
 
     const themeMode = ref(localStorage.getItem(THEME_KEY) || 'auto')
 
@@ -60,12 +61,18 @@ const app = createApp({
 
     async function checkHealth() {
       try {
-        const resp = await fetch('/api/tasks', { signal: AbortSignal.timeout(3000) })
+        const ctrl = new AbortController()
+        const t = setTimeout(() => ctrl.abort(), 3000)
+        const resp = await fetch('/api/tasks', { signal: ctrl.signal })
+        clearTimeout(t)
         if (!resp.ok) throw new Error()
       } catch {
         healthTimer = setInterval(async () => {
           try {
-            const r = await fetch('/api/tasks', { signal: AbortSignal.timeout(3000) })
+            const ctrl = new AbortController()
+            const t = setTimeout(() => ctrl.abort(), 3000)
+            const r = await fetch('/api/tasks', { signal: ctrl.signal })
+            clearTimeout(t)
             if (r.ok) { clearInterval(healthTimer); location.reload() }
           } catch {}
         }, 2000)
@@ -86,15 +93,24 @@ const app = createApp({
   },
 })
 
+app.config.errorHandler = (err, instance, info) => {
+  console.error('[Vue Error]', info, err)
+}
+
 app.use(router)
 app.use(ElementPlus)
 
-for (const [key, comp] of Object.entries(ElementPlusIconsVue || {})) {
+const icons = ElementPlusIconsVue || {}
+for (const [key, comp] of Object.entries(icons)) {
   app.component(key, comp)
 }
 
 app.component('metrics-chart', MetricsChart)
 app.component('log-viewer', LogViewer)
 app.component('config-form', ConfigForm)
+
+router.onError((err) => {
+  console.error('[Router Error]', err)
+})
 
 app.mount('#app')

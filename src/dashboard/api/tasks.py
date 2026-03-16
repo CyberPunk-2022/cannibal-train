@@ -3,16 +3,23 @@
 """
 from __future__ import annotations
 
+import logging
+import threading
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 router = APIRouter(prefix="/api/tasks", tags=["tasks"])
 
 _store = None
 _manager = None
+_eval_jobs: dict[str, dict[str, Any]] = {}
+_eval_jobs_lock = threading.Lock()
+
+logger = logging.getLogger("dashboard.tasks")
 
 
 def init(store: Any, manager: Any) -> None:
@@ -38,6 +45,199 @@ def get_task(task_id: str) -> dict[str, Any]:
     if t is None:
         raise HTTPException(404, "任务不存在")
     return t
+
+
+@router.post("/{task_id}/eval/start")
+def start_eval(
+    task_id: str,
+    split: str = Query("test", description="test 或 val"),
+    refresh: int = Query(0, ge=0, le=1, description="1=强制重新评估"),
+) -> dict[str, Any]:
+    """后台启动评估，返回后前端轮询 /eval/status 获取进度与结果。"""
+    task = _store.get_task(task_id)
+    if task is None:
+        raise HTTPException(404, "任务不存在")
+    if task["status"] not in ("completed", "stopped"):
+        raise HTTPException(400, "仅支持对已完成或已停止的任务进行评估")
+    if split not in ("test", "val"):
+        raise HTTPException(400, "split 仅支持 test 或 val")
+
+    eval_metrics = task.get("eval_metrics") or {}
+    cached = eval_metrics.get(split) if isinstance(eval_metrics, dict) else None
+    if not refresh and cached:
+        return {
+            "started": False,
+            "cached": True,
+            "metrics": cached.get("metrics", cached),
+            "evaluated_at": cached.get("evaluated_at"),
+        }
+
+    from ..core.eval_lock import check_can_start_eval, set_eval_in_progress
+    check_can_start_eval(_store)
+
+    out_dir = Path(task["output_dir"])
+    ckpt = out_dir / "best.pth"
+    if not ckpt.exists():
+        ckpt = out_dir / "last.pth"
+    if not ckpt.exists():
+        raise HTTPException(404, "尚无可用的 checkpoint（best.pth / last.pth）")
+
+    with _eval_jobs_lock:
+        if task_id in _eval_jobs and _eval_jobs[task_id].get("running"):
+            raise HTTPException(409, "该任务已有评估在进行中")
+        log_path = out_dir / f"eval_{split}.log"
+        _eval_jobs[task_id] = {
+            "split": split,
+            "log_path": str(log_path),
+            "running": True,
+            "metrics": None,
+            "error": None,
+        }
+
+    def _run() -> None:
+        import logging as _log
+        set_eval_in_progress(True)
+        try:
+            log_file = open(log_path, "w", encoding="utf-8", buffering=1)
+            log_file.write(f"[INFO] 开始在 {split} 集上评估，加载 checkpoint...\n")
+            log_file.flush()
+            handler = _log.StreamHandler(log_file)
+            handler.setFormatter(_log.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+            _eval_logger = _log.getLogger("src.evaluation.evaluator")
+            _eval_logger.addHandler(handler)
+            try:
+                from src.evaluation import evaluate_checkpoint
+                config = task["config"]
+                metrics = evaluate_checkpoint(config, str(ckpt), split=split, progress_file=log_file)
+                metrics_ser = _serialize_metrics(metrics)
+                new_eval = dict(eval_metrics) if isinstance(eval_metrics, dict) else {}
+                new_eval[split] = {"metrics": metrics_ser, "evaluated_at": datetime.now(timezone.utc).isoformat()}
+                _store.update_task(task_id, eval_metrics=new_eval)
+                with _eval_jobs_lock:
+                    _eval_jobs[task_id]["metrics"] = metrics_ser
+                    _eval_jobs[task_id]["error"] = None
+            finally:
+                _eval_logger.removeHandler(handler)
+                log_file.close()
+        except Exception as e:
+            logger.exception("评估失败")
+            with _eval_jobs_lock:
+                if task_id in _eval_jobs:
+                    _eval_jobs[task_id]["error"] = str(e)
+                    _eval_jobs[task_id]["metrics"] = None
+        finally:
+            set_eval_in_progress(False)
+            _manager._start_next_queued()
+            with _eval_jobs_lock:
+                if task_id in _eval_jobs:
+                    _eval_jobs[task_id]["running"] = False
+
+    import threading
+    threading.Thread(target=_run, daemon=True).start()
+    return {"started": True, "cached": False}
+
+
+@router.get("/{task_id}/eval/status")
+def get_eval_status(task_id: str) -> dict[str, Any]:
+    """轮询评估进度，返回 log_lines、running、metrics、error。"""
+    task = _store.get_task(task_id)
+    if task is None:
+        raise HTTPException(404, "任务不存在")
+
+    with _eval_jobs_lock:
+        job = _eval_jobs.get(task_id)
+    if not job:
+        return {"running": False, "log_lines": [], "metrics": None, "error": None}
+
+    log_path = Path(job["log_path"])
+    log_lines: list[str] = []
+    if log_path.exists():
+        with open(log_path, encoding="utf-8", errors="replace") as f:
+            log_lines = [l.rstrip("\n") for l in f.readlines()[-200:]]
+
+    return {
+        "running": job.get("running", False),
+        "log_lines": log_lines,
+        "metrics": job.get("metrics"),
+        "error": job.get("error"),
+    }
+
+
+@router.get("/{task_id}/eval")
+def get_eval(
+    task_id: str,
+    split: str = Query("test", description="test 或 val"),
+    refresh: int = Query(0, ge=0, le=1, description="1=强制重新评估"),
+) -> dict[str, Any]:
+    """对已完成/已停止任务在指定 split 上评估，支持缓存。"""
+    task = _store.get_task(task_id)
+    if task is None:
+        raise HTTPException(404, "任务不存在")
+    if task["status"] not in ("completed", "stopped"):
+        raise HTTPException(400, "仅支持对已完成或已停止的任务进行评估")
+
+    if split not in ("test", "val"):
+        raise HTTPException(400, "split 仅支持 test 或 val")
+
+    eval_metrics = task.get("eval_metrics") or {}
+    cached = eval_metrics.get(split) if isinstance(eval_metrics, dict) else None
+
+    if not refresh and cached:
+        return {
+            "metrics": cached.get("metrics", cached),
+            "cached": True,
+            "evaluated_at": cached.get("evaluated_at"),
+        }
+
+    from ..core.eval_lock import check_can_start_eval, set_eval_in_progress
+    check_can_start_eval(_store)
+
+    out_dir = Path(task["output_dir"])
+    ckpt = out_dir / "best.pth"
+    if not ckpt.exists():
+        ckpt = out_dir / "last.pth"
+    if not ckpt.exists():
+        raise HTTPException(404, "尚无可用的 checkpoint（best.pth / last.pth）")
+
+    set_eval_in_progress(True)
+    try:
+        from src.evaluation import evaluate_checkpoint
+
+        config = task["config"]
+        metrics = evaluate_checkpoint(config, str(ckpt), split=split)
+    except Exception as e:
+        raise HTTPException(500, f"评估失败: {e}") from e
+    finally:
+        set_eval_in_progress(False)
+        _manager._start_next_queued()
+
+    # 转为 JSON 可序列化（per_class 中 AP 键为 float，需转 str）
+    metrics_serializable = _serialize_metrics(metrics)
+
+    new_eval = dict(eval_metrics) if isinstance(eval_metrics, dict) else {}
+    new_eval[split] = {
+        "metrics": metrics_serializable,
+        "evaluated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    _store.update_task(task_id, eval_metrics=new_eval)
+
+    return {
+        "metrics": metrics_serializable,
+        "cached": False,
+        "evaluated_at": new_eval[split]["evaluated_at"],
+    }
+
+
+def _serialize_metrics(m: dict[str, Any]) -> dict[str, Any]:
+    """将 metrics 转为 JSON 可序列化格式（处理 numpy/torch 标量）。"""
+    import json
+
+    def _default(obj: Any) -> Any:
+        if hasattr(obj, "item"):
+            return float(obj)
+        raise TypeError(f"Object of type {type(obj)} is not JSON serializable")
+
+    return json.loads(json.dumps(m, default=_default))
 
 
 @router.post("")
@@ -79,6 +279,63 @@ def create_task(req: TaskCreateRequest) -> dict[str, Any]:
     return task
 
 
+@router.post("/{task_id}/resume")
+def resume_task(task_id: str) -> dict[str, Any]:
+    """基于既有任务创建一个“续训任务”，从其 checkpoint 继续训练。"""
+    import copy
+
+    root = _manager.root
+    task = _store.get_task(task_id)
+    if task is None:
+        raise HTTPException(404, "任务不存在")
+
+    if task["status"] not in ("completed", "stopped", "failed"):
+        raise HTTPException(400, "仅支持对已结束的任务继续训练")
+
+    out_dir = Path(task["output_dir"])
+    best = out_dir / "best.pth"
+    last = out_dir / "last.pth"
+    if best.exists():
+        ckpt = best
+    elif last.exists():
+        ckpt = last
+    else:
+        raise HTTPException(400, "尚无可用于继续训练的 checkpoint（best.pth / last.pth）")
+
+    base_name = task["name"] or "训练任务"
+    new_name = f"{base_name} - 续训"
+    task_id_prefix = new_name.replace(" ", "_")[:20]
+    import uuid
+
+    short_id = uuid.uuid4().hex[:8]
+    new_output_dir = str(root / "output" / "dashboard" / f"{task_id_prefix}_{short_id}")
+
+    config = copy.deepcopy(task["config"])
+    # 续训需增加 epochs，否则 start_epoch 已等于原 total 时循环为空，会立即“完成”
+    orig_epochs = config.get("train", {}).get("epochs", 50)
+    config.setdefault("train", {})["epochs"] = orig_epochs + 10
+
+    new_task = _store.create_task(
+        name=new_name,
+        config=config,
+        model_config_path=task["model_config_path"],
+        output_dir=new_output_dir,
+    )
+
+    # 从 checkpoint 读取已完成的 epoch，初始化 current_epoch 以便界面正确显示进度
+    ckpt_epoch = 0
+    try:
+        import torch
+        state = torch.load(ckpt, map_location="cpu", weights_only=False)
+        ckpt_epoch = int(state.get("epoch", 0))
+    except Exception:
+        pass
+    current_epoch = ckpt_epoch + 1  # checkpoint 存 0-indexed，界面显示 1-indexed 已完成数
+
+    _store.update_task(new_task["id"], resume_from=str(ckpt), current_epoch=current_epoch)
+    return _store.get_task(new_task["id"])
+
+
 @router.post("/{task_id}/stop")
 def stop_task(task_id: str) -> dict[str, Any]:
     task = _store.get_task(task_id)
@@ -95,6 +352,12 @@ class QueueOrderRequest(BaseModel):
     task_ids: list[str]
 
 
+class TaskUpdateRequest(BaseModel):
+    """仅允许修改少数训练相关参数。"""
+    train: dict[str, Any] | None = None
+    optimizer: dict[str, Any] | None = None
+
+
 @router.put("/queue-order")
 def update_queue_order(req: QueueOrderRequest) -> dict[str, str]:
     for idx, tid in enumerate(req.task_ids, start=1):
@@ -104,20 +367,56 @@ def update_queue_order(req: QueueOrderRequest) -> dict[str, str]:
     return {"detail": "ok"}
 
 
+@router.patch("/{task_id}")
+def update_task(task_id: str, req: TaskUpdateRequest) -> dict[str, Any]:
+    """更新未启动 / 排队任务的训练参数。"""
+    task = _store.get_task(task_id)
+    if task is None:
+        raise HTTPException(404, "任务不存在")
+    if task["status"] not in ("pending", "queued"):
+        raise HTTPException(400, "仅支持修改等待中或排队中的任务")
+
+    config = dict(task.get("config") or {})
+    overrides: dict[str, Any] = {}
+    if req.train is not None:
+        overrides["train"] = req.train
+    if req.optimizer is not None:
+        overrides["optimizer"] = req.optimizer
+
+    if overrides:
+        _deep_update(config, overrides)
+
+    # 同步 total_epochs，使前端「总 Epochs」显示与 config.train.epochs 一致
+    total_epochs = config.get("train", {}).get("epochs", task.get("total_epochs"))
+    updated = _store.update_task(task_id, config=config, total_epochs=total_epochs)
+    return updated or task
+
+
 @router.delete("/{task_id}")
 def delete_task(task_id: str) -> dict[str, str]:
+    import shutil
+    import time
+
     task = _store.get_task(task_id)
     if task is None:
         raise HTTPException(404, "任务不存在")
     if task["status"] in ("running", "queued"):
         _manager.stop_task(task_id)
+        time.sleep(2)  # 等待进程释放文件句柄后再删目录
 
-    import shutil
     output_dir = task.get("output_dir")
     if output_dir:
-        out_path = Path(output_dir)
+        out_path = Path(output_dir).resolve()
         if out_path.exists():
-            shutil.rmtree(out_path, ignore_errors=True)
+            for attempt in range(2):
+                try:
+                    shutil.rmtree(out_path)
+                    break
+                except OSError as e:
+                    if attempt == 0:
+                        time.sleep(1)
+                    else:
+                        logger.warning("删除任务目录失败 %s: %s", out_path, e)
 
     _store.delete_task(task_id)
     return {"detail": "已删除"}

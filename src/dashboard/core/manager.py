@@ -37,6 +37,12 @@ class TaskManager:
         self._on_task_started = cb
 
     def start_task(self, task_id: str) -> dict[str, Any] | None:
+        from .eval_lock import check_can_start_training
+        try:
+            check_can_start_training()
+        except Exception:
+            return None  # 评估进行中时无法启动，队列稍后重试
+
         task = self.store.get_task(task_id)
         if task is None:
             return None
@@ -70,6 +76,10 @@ class TaskManager:
             "--epochs", str(epochs),
             "--early-stop", str(early_stop),
         ]
+
+        resume_from = task.get("resume_from")
+        if resume_from:
+            cmd.extend(["--resume", str(resume_from)])
 
         log_file = open(task["train_log"], "w", encoding="utf-8")
         env = os.environ.copy()
@@ -110,15 +120,28 @@ class TaskManager:
         if proc is None or proc.poll() is not None:
             return self.store.update_task(task_id, status="stopped",
                                           finished_at=datetime.now(timezone.utc).isoformat())
+        pid = proc.pid
         if sys.platform == "win32":
-            proc.terminate()
+            # Windows: terminate 只杀主进程，DataLoader worker 会残留占 GPU；用 taskkill /T 杀整棵进程树
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(pid)],
+                    capture_output=True,
+                    timeout=10,
+                )
+            except Exception as e:
+                logger.warning("taskkill 失败，回退 terminate: %s", e)
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
         else:
             proc.send_signal(signal.SIGTERM)
-
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
 
         return self.store.update_task(
             task_id, status="stopped",

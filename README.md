@@ -59,6 +59,7 @@ python scripts/verify_data.py --config configs/data/default.yaml --split train -
   ```
 - 输出：各模型独立目录，如 `output/retinanet/`、`output/yolov8s/`，下含 `best.pth`、`last.pth`。
 - 若训练中出现 `CUDA error: unknown error`（尤其在 torchvision 的 transform/resize_boxes 处），可先确认标注中无宽高为 0 的 box；定位报错时可设置 `set CUDA_LAUNCH_BLOCKING=1`（Windows）或 `CUDA_LAUNCH_BLOCKING=1 python scripts/train.py ...`（Linux/Mac）。
+- 训练脚本默认启用 `CUDA_LAUNCH_BLOCKING` 以保证 Windows 上稳定运行，GPU 利用率可能偏低（约 50%）；注释该设置可提高利用率，但若出现卡在 0% 可恢复。
 
 ## 第三步：评估与多模型对比
 
@@ -83,13 +84,16 @@ python scripts/verify_data.py --config configs/data/default.yaml --split train -
 - **新建训练任务**：可视化配置参数，一键启动或加入队列
 - **训练队列**：多任务自动排队，前一个完成后自动启动下一个；可拖拽调整队列顺序
 - **实时监控**：Loss 曲线、学习率、进度条、日志流实时更新
+- **续训**：对已完成/已停止任务「继续训练」，自动增加 epochs、从 checkpoint 恢复进度
+- **测试集评估**：任务详情页独立 tab，可选 test/val split，支持缓存与实时日志；编辑参数后自动同步「总 Epochs」
+- **训练与评估互斥**：训练中不可评估，评估中不可启动训练，避免 GPU 过载
 - **Early Stopping**：创建任务时可选开启，设置 patience 轮数
 - **数据增强**：可配置开关，支持随机翻转、色彩抖动、高斯模糊
 - **预测可视化**：加载 checkpoint 推理，展示检测框叠加图
-- **模型对比**：多任务指标表格 + 雷达图对比各类别 AP
+- **模型对比**：多任务指标表格 + Loss 曲线 + 雷达图对比各类别 AP
 - **主题切换**：浅色 / 深色 / 跟随系统
 - **进程独立**：关闭看板不影响正在训练的任务，重启后自动恢复状态和断线重连
-- **删除任务**：删除任务时会同时删除该任务对应的输出目录（checkpoint、日志等）
+- **删除任务**：删除任务时同步删除输出目录；Windows 上停止训练会杀整棵进程树，避免残留占 GPU
 
 ### 启动
 
@@ -104,7 +108,8 @@ python scripts/dashboard.py
 ### 代码结构
 
 - `src/dashboard/app.py`：FastAPI 应用入口，任务状态恢复
-- `src/dashboard/api/`：REST 路由（任务 CRUD、队列排序、指标查询、推理可视化）+ WebSocket
+- `src/dashboard/api/`：REST 路由（任务 CRUD、队列排序、指标查询、推理可视化、评估 `/eval`、`/eval/start`、`/eval/status`）+ WebSocket
+- `src/dashboard/core/eval_lock.py`：训练与评估的 GPU 互斥锁
 - `src/dashboard/core/db.py`：JSON 文件持久化（任务元数据）
 - `src/dashboard/core/manager.py`：训练子进程管理、自动队列调度
 - `src/dashboard/core/monitor.py`：指标文件轮询 + WebSocket 推送

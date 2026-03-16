@@ -28,6 +28,7 @@ def run_evaluation(
     class_names: list[str],
     *,
     score_threshold: float = 0.05,
+    progress_file: Any = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
     """
     在 loader 上跑推理，收集每张图的预测与 GT（归一化 0~1 的 boxes，0-indexed labels）。
@@ -44,7 +45,7 @@ def run_evaluation(
     _logged_input_stats = False
 
     with torch.no_grad():
-        for batch in tqdm(loader, desc="Eval", unit="batch"):
+        for batch in tqdm(loader, desc="Eval", unit="batch", file=progress_file):
             images = batch["images"].to(device)
             if not _logged_input_stats:
                 logger.info(
@@ -127,6 +128,7 @@ def evaluate_checkpoint(
     score_threshold: float = 0.05,
     iou_thresholds: list[float] | None = None,
     return_predictions: bool = False,
+    progress_file: Any = None,
 ) -> dict[str, Any] | tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], list[str]]:
     """
     加载配置与 checkpoint，在指定 split 上评估，返回指标字典。
@@ -160,6 +162,7 @@ def evaluate_checkpoint(
         num_classes,
         class_names,
         score_threshold=score_threshold,
+        progress_file=progress_file,
     )
 
     metrics = compute_detection_metrics(

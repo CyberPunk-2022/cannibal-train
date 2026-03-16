@@ -14,6 +14,7 @@ import os
 from src.models import batch_to_torchvision_targets
 from src.utils import get_logger
 
+# 同步执行：移除会导致 Windows 上训练卡住；保留则 GPU 利用率偏低但稳定
 os.environ['CUDA_LAUNCH_BLOCKING'] = '1'
 logger = get_logger(__name__)
 

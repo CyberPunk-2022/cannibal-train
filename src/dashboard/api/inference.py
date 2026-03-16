@@ -14,12 +14,14 @@ router = APIRouter(prefix="/api/inference", tags=["inference"])
 
 _store = None
 _root: Path = Path(".")
+_manager = None
 
 
-def init(store: Any, project_root: str | Path) -> None:
-    global _store, _root
+def init(store: Any, project_root: str | Path, manager: Any = None) -> None:
+    global _store, _root, _manager
     _store = store
     _root = Path(project_root)
+    _manager = manager
 
 
 @router.get("/{task_id}")
@@ -35,6 +37,10 @@ def get_predictions(task_id: str, max_images: int = Query(8, ge=1, le=50)) -> di
     if not ckpt.exists():
         raise HTTPException(404, "尚无可用的 checkpoint")
 
+    from src.dashboard.core.eval_lock import check_can_start_eval, set_eval_in_progress
+    check_can_start_eval(_store)
+
+    set_eval_in_progress(True)
     try:
         import yaml
         import torch
@@ -88,6 +94,10 @@ def get_predictions(task_id: str, max_images: int = Query(8, ge=1, le=50)) -> di
 
     except Exception as e:
         raise HTTPException(500, f"推理失败: {e}")
+    finally:
+        set_eval_in_progress(False)
+        if _manager:
+            _manager._start_next_queued()
 
 
 def _load_image(img_path: str, config: dict) -> Any:

@@ -32,6 +32,8 @@ body {
 
 .app-container {
   min-height: 100vh;
+  display: flex;
+  flex-direction: column;
 }
 
 /* ---- 顶栏 ---- */
@@ -71,6 +73,8 @@ body {
   max-width: 1400px;
   margin: 0 auto;
   width: 100%;
+  min-height: 200px;
+  flex: 1;
 }
 
 /* ---- 任务卡片 ---- */

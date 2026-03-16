@@ -71,7 +71,7 @@ def create_app(project_root: str | Path, data_dir: str | Path | None = None) -> 
 
     tasks_api.init(store, manager)
     metrics_api.init(store)
-    inference_api.init(store, root)
+    inference_api.init(store, root, manager)
 
     app.include_router(tasks_api.router)
     app.include_router(metrics_api.router)
@@ -80,6 +80,9 @@ def create_app(project_root: str | Path, data_dir: str | Path | None = None) -> 
 
     @app.post("/api/tasks/{task_id}/start")
     def start_task(task_id: str) -> dict[str, Any]:
+        from .core.eval_lock import check_can_start_training
+        check_can_start_training()
+
         task = store.get_task(task_id)
         if task is None:
             raise HTTPException(404, "任务不存在")

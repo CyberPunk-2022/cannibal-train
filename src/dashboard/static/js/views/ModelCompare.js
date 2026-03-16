@@ -127,16 +127,20 @@ const ModelCompare = {
 
           const [metricsResp, evalResp] = await Promise.all([
             fetch('/api/metrics/' + id),
-            fetch('/api/inference/' + id + '?max_images=0').catch(() => null),
+            fetch('/api/tasks/' + id + '/eval?split=test&refresh=0').catch(() => null),
           ])
           const metrics = metricsResp.ok ? await metricsResp.json() : []
           this.metricsMap[id] = metrics
 
-          let evalMetrics = task.eval_metrics || {}
+          let evalMetrics = null
           if (evalResp && evalResp.ok) {
             const d = await evalResp.json()
-            evalMetrics = d.metrics || {}
+            evalMetrics = d.metrics || null
           }
+          if (!evalMetrics && task.eval_metrics?.test?.metrics) {
+            evalMetrics = task.eval_metrics.test.metrics
+          }
+          evalMetrics = evalMetrics || {}
 
           this.compareData.push({
             name: task.name,
@@ -148,7 +152,10 @@ const ModelCompare = {
             epochs: task.current_epoch || task.total_epochs,
           })
 
-          if (evalMetrics.per_class) allClassAps.push({ name: task.name, per_class: evalMetrics.per_class })
+          const perClassForRadar = this._perClassToObject(evalMetrics.per_class)
+          if (perClassForRadar && Object.keys(perClassForRadar).length) {
+            allClassAps.push({ name: task.name, per_class: perClassForRadar })
+          }
         }
 
         if (allClassAps.length) {
@@ -160,6 +167,16 @@ const ModelCompare = {
       } finally {
         this.loading = false
       }
+    },
+    _perClassToObject(perClass) {
+      if (!perClass || !Array.isArray(perClass)) return null
+      const obj = {}
+      for (const c of perClass) {
+        const name = c.class
+        if (!name) continue
+        obj[name] = { AP50: c['AP0.5'] ?? c.AP50 ?? 0, 'AP0.5': c['AP0.5'] ?? c.AP50 ?? 0, 'AP0.75': c['AP0.75'] ?? c.AP75 ?? 0 }
+      }
+      return Object.keys(obj).length ? obj : null
     },
     drawRadar(data) {
       if (!this.$refs.radarEl) return
