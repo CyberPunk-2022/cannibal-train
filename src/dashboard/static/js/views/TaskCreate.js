@@ -23,7 +23,8 @@ const TaskCreate = {
         </el-card>
         <el-card shadow="never">
           <template #header><span style="font-weight:600;">配置预览</span></template>
-          <div class="yaml-preview">{{ yamlPreview }}</div>
+          <pre class="yaml-preview"><template v-for="(line, i) in yamlPreviewLines" :key="i">{{ line }}
+</template></pre>
         </el-card>
       </div>
     </div>
@@ -57,7 +58,10 @@ const TaskCreate = {
         '  name: "adamw"',
         '  lr: ' + (f.lr || '1e-4'),
         '  weight_decay: ' + (f.weight_decay || '1e-4'),
-      ].join('\\n')
+      ].join('\n')
+    },
+    yamlPreviewLines() {
+      return this.yamlPreview.split('\n')
     }
   },
   methods: {

@@ -14,7 +14,7 @@ model:
 train:
   batch_size: 16                # 每批样本数
   epochs: 50                    # 训练轮数
-  num_workers: 8                # DataLoader 工作进程数
+  num_workers: 8                # DataLoader 工作进程数（Windows 上自动改为 0）
   pin_memory: true              # 锁页内存，加速 GPU 传输
   amp: true                     # 混合精度 (FP16)
   grad_clip_norm: 0.1           # 梯度裁剪阈值

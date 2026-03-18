@@ -3,6 +3,7 @@
 """
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -70,7 +71,11 @@ def build_dataloader(
     image_size: tuple[int, int] = (640, 640),
     pin_memory: bool = True,
 ) -> DataLoader[dict[str, Any]]:
-    """构建 DataLoader；训练时 shuffle=True，验证/测试 shuffle=False。"""
+    """构建 DataLoader；训练时 shuffle=True，验证/测试 shuffle=False。
+    Windows 上 num_workers>0 易导致 DataLoader 子进程死锁、训练卡死，自动改为 0。
+    """
+    if sys.platform == "win32" and num_workers > 0:
+        num_workers = 0
     dataset = build_dataset(cfg, split, is_train=is_train, image_size=image_size)
     return DataLoader(
         dataset,
