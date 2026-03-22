@@ -15,7 +15,7 @@ from .augmentation import DetectionAugment, AugmentPipeline, DEFAULT_STRATEGIES,
 
 
 def _build_augment(config: dict[str, Any] | bool | None, image_size: tuple[int, int]) -> Any:
-    """根据配置构建 augment，支持 Mosaic/Mixup 时返回 AugmentPipeline。"""
+    """根据配置构建 augment，支持 Mosaic/Mix-up 时返回 AugmentPipeline。"""
     single = DetectionAugment.from_config(config)
     if single is None:
         return None
@@ -85,11 +85,14 @@ def build_dataloader(
     num_workers、pin_memory 由调用方与配置决定；若在 Windows 上 DataLoader 卡死，可将 train.num_workers 设为 0。
     """
     dataset = build_dataset(cfg, split, is_train=is_train, image_size=image_size)
+    # persistent_workers：避免每个 epoch 结束就销毁 worker；Windows 上 num_workers>0 时
+    # 否则下一轮首个 batch 常要 10～20s+（反复 spawn 子进程），误以为是「FCOS 特别慢」。
     return DataLoader(
         dataset,
         batch_size=batch_size,
         shuffle=is_train,
         num_workers=num_workers,
+        persistent_workers=num_workers > 0,
         collate_fn=_collate_fn,
         pin_memory=pin_memory,
         drop_last=is_train and len(dataset) >= batch_size,

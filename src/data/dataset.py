@@ -67,32 +67,10 @@ class CottonDataset(Dataset[dict[str, Any]]):
     def __len__(self) -> int:
         return len(self.samples)
 
-    def _load_raw_sample(self, index: int) -> dict[str, Any]:
-        """加载单样本（无 transform/augment），供 Mosaic/Mixup 使用。"""
-        _trace(f"dataset_load_raw {index}")
-        rel_path = self.samples[index]
-        if not rel_path.endswith(".json"):
-            rel_path = f"{rel_path}.json"
-        json_path = self.data_root / rel_path
-        if not json_path.exists():
-            raise FileNotFoundError(f"Annotation not found: {json_path}")
-        ann = load_labelme(
-            json_path,
-            self.data_root,
-            self.class_names,
-            normalize_bbox=self.normalize_bbox,
-        )
-        if ann.get("image") is not None:
-            img = ann["image"]
-        else:
-            img = Image.open(ann["image_path"]).convert("RGB")
-        boxes = ann["boxes"]
-        labels = ann["labels"]
-        boxes_arr = np.array(boxes, dtype=np.float32) if boxes else np.zeros((0, 4), dtype=np.float32)
-        return {"img": img, "boxes": boxes_arr, "labels": labels}
-
-    def __getitem__(self, index: int) -> dict[str, Any]:
-        _trace(f"dataset_getitem {index}")
+    def _load_annotation_payload(
+        self, index: int
+    ) -> tuple[Image.Image, np.ndarray, list[int], str]:
+        """解析划分列表第 index 条：PIL 图、boxes (N,4) float32、label 列表、图像路径字符串。"""
         rel_path = self.samples[index]
         # 支持相对路径如 "images/xxx.json" 或 "xxx"（则需与 generate_splits 约定）
         if not rel_path.endswith(".json"):
@@ -100,23 +78,30 @@ class CottonDataset(Dataset[dict[str, Any]]):
         json_path = self.data_root / rel_path
         if not json_path.exists():
             raise FileNotFoundError(f"Annotation not found: {json_path}")
-
         ann = load_labelme(
             json_path,
             self.data_root,
             self.class_names,
             normalize_bbox=self.normalize_bbox,
         )
-        # 优先使用 imageData 反序列化得到的图像，否则按路径读取
         if ann.get("image") is not None:
             img = ann["image"]
         else:
             img = Image.open(ann["image_path"]).convert("RGB")
-        image_path = ann["image_path"]
         boxes = ann["boxes"]
         labels = ann["labels"]
-
         boxes_arr = np.array(boxes, dtype=np.float32) if boxes else np.zeros((0, 4), dtype=np.float32)
+        return img, boxes_arr, labels, ann["image_path"]
+
+    def _load_raw_sample(self, index: int) -> dict[str, Any]:
+        """加载单样本（无 transform/augment），供 Mosaic/Mixup 使用。"""
+        _trace(f"dataset_load_raw {index}")
+        img, boxes_arr, labels, _ = self._load_annotation_payload(index)
+        return {"img": img, "boxes": boxes_arr, "labels": labels}
+
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        _trace(f"dataset_getitem {index}")
+        img, boxes_arr, labels, image_path = self._load_annotation_payload(index)
 
         if self.augment is not None:
             try:
