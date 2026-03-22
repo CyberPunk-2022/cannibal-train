@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import argparse
 import base64
 import io
 import json
@@ -42,7 +43,6 @@ def extract(json_dir: Path, out_dir: Path) -> None:
 
 
 if __name__ == "__main__":
-    import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument("--src", type=str, default=str(DATA_DIR), help="Directory with LabelMe JSON files")
     parser.add_argument("--out", type=str, default=str(ROOT / "data" / "extracted_images"), help="Output directory")

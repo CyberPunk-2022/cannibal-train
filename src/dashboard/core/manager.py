@@ -17,9 +17,28 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+import yaml
+
+from src.training.metrics_logger import MetricsLogger
+
 from .db import TaskStore
+from .eval_lock import check_can_start_training
+from .process_util import _is_pid_alive, kill_process_tree
+from .alert_registry import iter_before_train_alerts
 
 logger = logging.getLogger("dashboard.manager")
+
+
+def _cuda_launch_blocking_env_flag(train_cfg: dict[str, Any]) -> str | None:
+    """若任务配置含 train.cuda_launch_blocking，返回应注入子进程的 COTTON_CUDA_LAUNCH_BLOCKING；否则 None。"""
+    if "cuda_launch_blocking" not in train_cfg:
+        return None
+    v = train_cfg["cuda_launch_blocking"]
+    if isinstance(v, str):
+        on = v.strip().lower() in ("1", "true", "yes")
+    else:
+        on = bool(v)
+    return "1" if on else "0"
 
 
 class TaskManager:
@@ -37,7 +56,9 @@ class TaskManager:
         self._on_task_started = cb
 
     def start_task(self, task_id: str) -> dict[str, Any] | None:
-        from .eval_lock import check_can_start_training
+        from .alert_definitions import register_builtin_alerts
+
+        register_builtin_alerts()
         try:
             check_can_start_training()
         except Exception:
@@ -51,6 +72,15 @@ class TaskManager:
         if running:
             return None
 
+        for defn in iter_before_train_alerts():
+            if defn.before_train_start is not None:
+                defn.before_train_start(
+                    task_id=task_id,
+                    task_name=str(task.get("name", "")),
+                    store=self.store,
+                    project_root=self.root,
+                )
+
         out_dir = Path(task["output_dir"])
         out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -63,7 +93,6 @@ class TaskManager:
         epochs = train_cfg.get("epochs", 50)
 
         config_file = out_dir / "run_config.yaml"
-        import yaml
         with open(config_file, "w", encoding="utf-8") as f:
             yaml.dump(cfg, f, allow_unicode=True)
 
@@ -84,6 +113,11 @@ class TaskManager:
         log_file = open(task["train_log"], "w", encoding="utf-8")
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
+        if train_cfg.get("debug_train"):
+            env["COTTON_DEBUG_TRAIN"] = "1"
+        clb = _cuda_launch_blocking_env_flag(train_cfg)
+        if clb is not None:
+            env["COTTON_CUDA_LAUNCH_BLOCKING"] = clb
 
         kwargs: dict[str, Any] = dict(
             stdout=log_file,
@@ -122,15 +156,8 @@ class TaskManager:
                                           finished_at=datetime.now(timezone.utc).isoformat())
         pid = proc.pid
         if sys.platform == "win32":
-            # Windows: terminate 只杀主进程，DataLoader worker 会残留占 GPU；用 taskkill /T 杀整棵进程树
-            try:
-                subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(pid)],
-                    capture_output=True,
-                    timeout=10,
-                )
-            except Exception as e:
-                logger.warning("taskkill 失败，回退 terminate: %s", e)
+            if not kill_process_tree(pid, timeout_sec=10.0):
+                logger.warning("kill_process_tree 失败，回退 terminate")
                 proc.terminate()
                 try:
                     proc.wait(timeout=5)
@@ -194,7 +221,6 @@ class TaskManager:
         task = self.store.get_task(task_id)
         if task is None:
             return
-        from src.training.metrics_logger import MetricsLogger
         ml = MetricsLogger(task["metrics_log"])
         rows = ml.read_all()
         if rows:
@@ -236,7 +262,6 @@ class TaskManager:
             if pid and _is_pid_alive(pid):
                 continue
 
-            from src.training.metrics_logger import MetricsLogger
             ml = MetricsLogger(task["metrics_log"])
             rows = ml.read_all()
 
@@ -265,29 +290,3 @@ class TaskManager:
         self.stop_orphan_checker()
         self._procs.clear()
         self._watchers.clear()
-
-
-def _is_pid_alive(pid: int) -> bool:
-    """检查指定 PID 的进程是否仍在运行。
-
-    注意：os.kill(pid, 0) 在 Windows 上会调用 TerminateProcess 杀掉进程，
-    绝对不能用。Windows 上通过 OpenProcess + GetExitCodeProcess 判断。
-    """
-    if sys.platform == "win32":
-        import ctypes
-        kernel32 = ctypes.windll.kernel32
-        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-        STILL_ACTIVE = 259
-        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-        if handle == 0:
-            return False
-        exit_code = ctypes.c_ulong()
-        kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code))
-        kernel32.CloseHandle(handle)
-        return exit_code.value == STILL_ACTIVE
-    else:
-        try:
-            os.kill(pid, 0)
-            return True
-        except (OSError, ProcessLookupError):
-            return False

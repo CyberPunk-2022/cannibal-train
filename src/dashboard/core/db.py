@@ -24,11 +24,23 @@ class TaskStore:
         if not self._file.exists():
             self._save([])
 
+    @property
+    def data_dir(self) -> Path:
+        """看板数据目录（tasks.json、alerts.jsonl 所在目录）。"""
+        return self._dir
+
     # ---- 内部读写 ----
 
     def _load(self) -> list[dict[str, Any]]:
-        with open(self._file, encoding="utf-8") as f:
-            return json.load(f)
+        try:
+            with open(self._file, encoding="utf-8") as f:
+                raw = f.read().strip()
+                if not raw:
+                    return []
+                return json.loads(raw)
+        except (json.JSONDecodeError, OSError):
+            self._save([])  # 损坏时修复为空列表
+            return []
 
     def _save(self, tasks: list[dict[str, Any]]) -> None:
         tmp = self._file.with_suffix(".tmp")

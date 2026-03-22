@@ -2,7 +2,7 @@
  * 任务详情页：进度条 + 曲线图 + 日志 + 预测可视化。
  */
 const TaskDetail = {
-  components: { MetricsChart, LogViewer },
+  components: {},
   template: `
     <div v-loading="loading">
       <div class="detail-header">
@@ -81,6 +81,11 @@ const TaskDetail = {
           <el-form-item label="Batch Size">
             <el-input-number v-model="editForm.batch_size" :min="1" :max="128" style="width:100%" />
           </el-form-item>
+          <el-form-item label="Num Workers">
+            <el-tooltip content="DataLoader 子进程数；0=主进程加载。卡死时可试 0。" placement="top">
+              <el-input-number v-model="editForm.num_workers" :min="0" :max="32" style="width:100%" />
+            </el-tooltip>
+          </el-form-item>
           <el-form-item label="学习率 (lr)">
             <el-input v-model="editForm.lr" />
           </el-form-item>
@@ -92,6 +97,20 @@ const TaskDetail = {
           </el-form-item>
           <el-form-item label="启用数据增强">
             <el-switch v-model="editForm.augment" />
+          </el-form-item>
+          <el-form-item v-if="editForm.augment" label="增强策略">
+            <el-checkbox-group v-model="editForm.augmentStrategies" style="font-size:13px;">
+              <div style="display:flex;flex-wrap:wrap;gap:8px 16px;">
+                <el-checkbox label="horizontal_flip">水平翻转</el-checkbox>
+                <el-checkbox label="vertical_flip">垂直翻转</el-checkbox>
+                <el-checkbox label="color_jitter">色彩抖动</el-checkbox>
+                <el-checkbox label="blur">高斯模糊</el-checkbox>
+                <el-checkbox label="random_crop">随机裁剪</el-checkbox>
+                <el-checkbox label="cutout">Cutout</el-checkbox>
+                <el-checkbox label="mixup">Mixup</el-checkbox>
+                <el-checkbox label="mosaic">Mosaic</el-checkbox>
+              </div>
+            </el-checkbox-group>
           </el-form-item>
           <el-form-item label="启用早停">
             <el-switch v-model="editForm.early_stop_enabled" />
@@ -105,12 +124,108 @@ const TaskDetail = {
               style="width:100%"
             />
           </el-form-item>
+          <el-form-item label="诊断模式（卡死定位）">
+            <el-tooltip content="开启后在 train.log 打 trace，卡死时看最后一行可定位卡点" placement="top">
+              <el-switch v-model="editForm.debug_train" />
+            </el-tooltip>
+          </el-form-item>
+          <el-form-item label="CUDA 同步">
+            <el-tooltip content="CUDA_LAUNCH_BLOCKING：开=同步便于排错，关=异步更高 GPU 利用率" placement="top">
+              <el-switch v-model="editForm.cuda_launch_blocking" />
+            </el-tooltip>
+          </el-form-item>
         </el-form>
         <template #footer>
           <span class="dialog-footer">
             <el-button @click="editVisible = false">取 消</el-button>
             <el-button type="primary" @click="saveEdit">保 存</el-button>
           </span>
+        </template>
+      </el-dialog>
+
+      <!-- 续训参数弹窗 -->
+      <el-dialog v-model="resumeVisible" title="继续训练" width="520px">
+        <el-form label-width="132px" size="small">
+          <el-form-item label="额外训练轮数">
+            <el-input-number v-model="resumeForm.extra_epochs" :min="1" :max="200" style="width:100%" />
+            <div style="font-size:12px;color:var(--el-text-color-secondary);line-height:1.45;margin-top:6px;">
+              新任务总目标 = <strong>checkpoint 已完成轮数</strong> + 此处（例如早停于第 20 轮后再训 10 轮 → 总 30，不会变成原计划的 50+10）。
+            </div>
+          </el-form-item>
+          <el-form-item label="Batch Size">
+            <el-input-number v-model="resumeForm.batch_size" :min="1" :max="128" style="width:100%" />
+          </el-form-item>
+          <el-form-item label="Num Workers">
+            <el-tooltip content="DataLoader 子进程数；0=主进程加载。卡死时可试 0。" placement="top">
+              <el-input-number v-model="resumeForm.num_workers" :min="0" :max="32" style="width:100%" />
+            </el-tooltip>
+          </el-form-item>
+          <el-form-item label="输入尺寸">
+            <el-select v-model="resumeForm.image_size" style="width:100%">
+              <el-option label="512 x 512" :value="512" />
+              <el-option label="640 x 640" :value="640" />
+              <el-option label="800 x 800" :value="800" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="学习率 (lr)">
+            <el-input v-model="resumeForm.lr" />
+          </el-form-item>
+          <el-form-item label="权重衰减">
+            <el-input v-model="resumeForm.weight_decay" />
+          </el-form-item>
+          <el-form-item label="启用 AMP">
+            <el-switch v-model="resumeForm.amp" />
+          </el-form-item>
+          <el-form-item label="CUDA 同步">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;width:100%;">
+              <el-switch v-model="resumeForm.cuda_launch_blocking" />
+              <span style="font-size:12px;color:var(--el-text-color-secondary);line-height:1.5;flex:1;min-width:200px;">
+                开：CUDA_LAUNCH_BLOCKING=1（同步，便于排错/复现卡死）；关：异步，GPU 利用率通常更高。默认开。
+              </span>
+            </div>
+          </el-form-item>
+          <el-form-item label="启用数据增强">
+            <el-switch v-model="resumeForm.augment" />
+          </el-form-item>
+          <el-form-item v-if="resumeForm.augment" label="增强策略">
+            <el-checkbox-group v-model="resumeForm.augmentStrategies" style="font-size:13px;">
+              <div style="display:flex;flex-wrap:wrap;gap:8px 16px;">
+                <el-checkbox label="horizontal_flip">水平翻转</el-checkbox>
+                <el-checkbox label="vertical_flip">垂直翻转</el-checkbox>
+                <el-checkbox label="color_jitter">色彩抖动</el-checkbox>
+                <el-checkbox label="blur">高斯模糊</el-checkbox>
+                <el-checkbox label="random_crop">随机裁剪</el-checkbox>
+                <el-checkbox label="cutout">Cutout</el-checkbox>
+                <el-checkbox label="mixup">Mixup</el-checkbox>
+                <el-checkbox label="mosaic">Mosaic</el-checkbox>
+              </div>
+            </el-checkbox-group>
+          </el-form-item>
+          <el-form-item label="启用早停">
+            <el-switch v-model="resumeForm.early_stop_enabled" />
+          </el-form-item>
+          <el-form-item label="早停耐心轮数">
+            <el-input-number
+              v-model="resumeForm.early_stop_patience"
+              :min="1"
+              :max="100"
+              :disabled="!resumeForm.early_stop_enabled"
+              style="width:100%"
+            />
+          </el-form-item>
+          <el-form-item label="诊断模式（卡死定位）">
+            <el-tooltip content="开启后在 train.log 打 trace，卡死时看最后一行可定位卡点" placement="top">
+              <el-switch v-model="resumeForm.debug_train" />
+            </el-tooltip>
+          </el-form-item>
+          <el-form-item label="置信度阈值">
+            <el-input-number v-model="resumeForm.score_threshold" :min="0.01" :max="0.99" :step="0.01"
+                             :precision="2" style="width:100%" placeholder="用于后续评估" />
+          </el-form-item>
+        </el-form>
+        <template #footer>
+          <el-button @click="resumeVisible = false">取 消</el-button>
+          <el-button type="primary" @click="confirmResume">确认续训</el-button>
         </template>
       </el-dialog>
 
@@ -131,9 +246,11 @@ const TaskDetail = {
               <el-descriptions-item label="优化器">{{ cfg.optimizer?.name }}</el-descriptions-item>
               <el-descriptions-item label="权重衰减">{{ cfg.optimizer?.weight_decay }}</el-descriptions-item>
               <el-descriptions-item label="早停">{{ cfg.train?.early_stop_patience ? '开启 (patience=' + cfg.train.early_stop_patience + ')' : '关闭' }}</el-descriptions-item>
-              <el-descriptions-item label="数据增强">{{ cfg.train?.augment !== false ? '开启' : '关闭' }}</el-descriptions-item>
+              <el-descriptions-item label="数据增强">{{ formatAugment(cfg.train?.augment) }}</el-descriptions-item>
               <el-descriptions-item label="Num Workers">{{ cfg.train?.num_workers ?? '-' }}</el-descriptions-item>
               <el-descriptions-item label="Pin Memory">{{ cfg.train?.pin_memory ? '是' : '否' }}</el-descriptions-item>
+              <el-descriptions-item label="CUDA 同步">{{ (cfg.train?.cuda_launch_blocking !== false) ? '是 (CUDA_LAUNCH_BLOCKING=1)' : '否 (异步)' }}</el-descriptions-item>
+              <el-descriptions-item label="置信度阈值">{{ cfg.eval?.score_threshold ?? '0.5' }}</el-descriptions-item>
             </el-descriptions>
           </el-tab-pane>
           <el-tab-pane label="测试集评估" name="eval">
@@ -229,12 +346,33 @@ const TaskDetail = {
       editForm: {
         epochs: null,
         batch_size: null,
+        num_workers: 8,
         lr: '',
         weight_decay: '',
         amp: true,
         augment: true,
+        augmentStrategies: ['horizontal_flip', 'vertical_flip', 'color_jitter', 'blur'],
         early_stop_enabled: false,
         early_stop_patience: 0,
+        debug_train: false,
+        cuda_launch_blocking: false,
+      },
+      resumeVisible: false,
+      resumeForm: {
+        extra_epochs: 10,
+        batch_size: 16,
+        num_workers: 8,
+        image_size: 640,
+        lr: '1e-4',
+        weight_decay: '1e-4',
+        amp: true,
+        augment: true,
+        augmentStrategies: ['horizontal_flip', 'vertical_flip', 'color_jitter', 'blur'],
+        early_stop_enabled: false,
+        early_stop_patience: 10,
+        debug_train: false,
+        cuda_launch_blocking: false,
+        score_threshold: 0.5,
       },
       evalSplit: 'test',
       evalLoading: false,
@@ -294,7 +432,7 @@ const TaskDetail = {
       this.loadTask(id)
       this.loadMetrics(id)
       this.loadLog(id)
-    }, 3000)
+    }, POLL_INTERVAL_TASKS)
   },
   watch: {
     evalSplit: 'syncEvalFromTask',
@@ -345,26 +483,34 @@ const TaskDetail = {
       const t = this.cfg
       this.editForm.epochs = t.train?.epochs ?? this.task.total_epochs ?? 50
       this.editForm.batch_size = t.train?.batch_size ?? 16
+      this.editForm.num_workers = typeof t.train?.num_workers === 'number' ? t.train.num_workers : 8
       this.editForm.lr = String(t.optimizer?.lr ?? '1e-4')
       this.editForm.weight_decay = String(t.optimizer?.weight_decay ?? '1e-4')
       this.editForm.amp = t.train?.amp !== false
       this.editForm.augment = t.train?.augment !== false
+      this.editForm.augmentStrategies = this._augmentToStrategies(t.train?.augment)
       const patience = t.train?.early_stop_patience ?? 0
       this.editForm.early_stop_enabled = !!patience
       this.editForm.early_stop_patience = patience || 10
+      this.editForm.debug_train = !!t.train?.debug_train
+      this.editForm.cuda_launch_blocking = t.train?.cuda_launch_blocking !== false
       this.editVisible = true
     },
     async saveEdit() {
       try {
+        const aug = this._strategiesToAugment(this.editForm.augment, this.editForm.augmentStrategies)
         const body = {
           train: {
             epochs: this.editForm.epochs,
             batch_size: this.editForm.batch_size,
             amp: this.editForm.amp,
-            augment: this.editForm.augment,
+            augment: aug,
             early_stop_patience: this.editForm.early_stop_enabled
               ? (this.editForm.early_stop_patience || 10)
               : 0,
+            debug_train: this.editForm.debug_train,
+            cuda_launch_blocking: this.editForm.cuda_launch_blocking,
+            num_workers: this.editForm.num_workers,
           },
           optimizer: {
             lr: parseFloat(this.editForm.lr) || 1e-4,
@@ -377,65 +523,115 @@ const TaskDetail = {
           body: JSON.stringify(body),
         })
         if (!resp.ok) {
-          const err = await resp.json()
-          ElementPlus.ElMessage.error(err.detail || '保存失败')
+          msg.error(await parseApiError(resp))
           return
         }
         this.task = await resp.json()
         this.editVisible = false
-        ElementPlus.ElMessage.success('参数已更新')
+        msg.success('参数已更新')
       } catch (e) {
-        ElementPlus.ElMessage.error('保存失败: ' + e.message)
+        msg.error('保存失败: ' + e.message)
       }
     },
     async startTask() {
       try {
         const resp = await fetch('/api/tasks/' + this.task.id + '/start', { method: 'POST' })
         if (!resp.ok) {
-          const err = await resp.json()
-          ElementPlus.ElMessage.error(err.detail || '启动失败')
+          msg.error(await parseApiError(resp))
           return
         }
         const result = await resp.json()
         await this.loadTask(this.task.id)
         if (result.status === 'queued') {
-          ElementPlus.ElMessage.info('已加入队列，前序任务完成后自动开始')
+          msg.info('已加入队列，前序任务完成后自动开始')
         } else {
-          ElementPlus.ElMessage.success('训练已启动')
+          msg.success('训练已启动')
         }
       } catch (e) {
-        ElementPlus.ElMessage.error('启动失败: ' + e.message)
+        msg.error('启动失败: ' + e.message)
       }
     },
-    async resumeTask() {
+    openResumeDialog() {
+      const t = this.cfg
+      this.resumeForm.extra_epochs = 10
+      this.resumeForm.batch_size = t.train?.batch_size ?? 16
+      this.resumeForm.num_workers = typeof t.train?.num_workers === 'number' ? t.train.num_workers : 8
+      const imgSize = t.model?.image_size
+      this.resumeForm.image_size = Array.isArray(imgSize) ? (imgSize[0] ?? 640) : (imgSize ?? 640)
+      this.resumeForm.lr = String(t.optimizer?.lr ?? '1e-4')
+      this.resumeForm.weight_decay = String(t.optimizer?.weight_decay ?? '1e-4')
+      this.resumeForm.amp = t.train?.amp !== false
+      this.resumeForm.augment = t.train?.augment !== false
+      this.resumeForm.augmentStrategies = this._augmentToStrategies(t.train?.augment)
+      const patience = t.train?.early_stop_patience ?? 0
+      this.resumeForm.early_stop_enabled = !!patience
+      this.resumeForm.early_stop_patience = patience || 10
+      this.resumeForm.debug_train = !!t.train?.debug_train
+      this.resumeForm.cuda_launch_blocking = t.train?.cuda_launch_blocking !== false
+      const fromTask = this.cfg.eval?.score_threshold
+      this.resumeForm.score_threshold = (typeof fromTask === 'number' && fromTask >= 0.1) ? fromTask : 0.5
+      this.resumeVisible = true
+    },
+    async confirmResume() {
+      this.resumeVisible = false
       try {
-        const resp = await fetch('/api/tasks/' + this.task.id + '/resume', { method: 'POST' })
+        const f = this.resumeForm
+        const aug = this._strategiesToAugment(f.augment, f.augmentStrategies)
+        const body = JSON.stringify({
+          extra_epochs: f.extra_epochs,
+          overrides: {
+            train: {
+              batch_size: f.batch_size,
+              num_workers: f.num_workers,
+              amp: f.amp,
+              augment: aug,
+              early_stop_patience: f.early_stop_enabled ? (f.early_stop_patience || 10) : 0,
+              debug_train: f.debug_train,
+              cuda_launch_blocking: f.cuda_launch_blocking !== false,
+            },
+            optimizer: {
+              lr: parseFloat(f.lr) || 1e-4,
+              weight_decay: parseFloat(f.weight_decay) || 1e-4,
+            },
+            model: {
+              image_size: [f.image_size || 640, f.image_size || 640],
+            },
+            eval: { score_threshold: f.score_threshold },
+          },
+        })
+        const resp = await fetch('/api/tasks/' + this.task.id + '/resume', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body,
+        })
         if (!resp.ok) {
-          const err = await resp.json()
-          ElementPlus.ElMessage.error(err.detail || '续训失败')
+          msg.error(await parseApiError(resp))
           return
         }
         const newTask = await resp.json()
-        ElementPlus.ElMessage.success('已基于当前任务创建续训任务')
+        msg.success('已基于当前任务创建续训任务')
         this.$router.push('/task/' + newTask.id)
       } catch (e) {
-        ElementPlus.ElMessage.error('续训失败: ' + e.message)
+        msg.error('续训失败: ' + e.message)
       }
+    },
+    async resumeTask() {
+      this.openResumeDialog()
     },
     async cancelQueue() {
       try {
         await fetch('/api/tasks/' + this.task.id + '/stop', { method: 'POST' })
         await this.loadTask(this.task.id)
-        ElementPlus.ElMessage.info('已取消排队')
+        msg.info('已取消排队')
       } catch (e) {
-        ElementPlus.ElMessage.error('取消失败')
+        msg.error('取消失败')
       }
     },
     async stopTask() {
       try {
         await fetch('/api/tasks/' + this.task.id + '/stop', { method: 'POST' })
         await this.loadTask(this.task.id)
-        ElementPlus.ElMessage.warning('训练已停止')
+        msg.warning('训练已停止')
       } catch (e) {}
     },
     async runEval(refresh) {
@@ -449,8 +645,7 @@ const TaskDetail = {
         const q = new URLSearchParams({ split: this.evalSplit, refresh: refresh ? 1 : 0 })
         const resp = await fetch('/api/tasks/' + this.task.id + '/eval/start?' + q, { method: 'POST' })
         if (!resp.ok) {
-          const err = await resp.json()
-          ElementPlus.ElMessage.error(err.detail || '评估失败')
+          msg.error(await parseApiError(resp))
           this.evalLoading = false
           return
         }
@@ -460,7 +655,7 @@ const TaskDetail = {
           this.evalCached = true
           this.evalEvaluatedAt = data.evaluated_at || null
           this.evalLoading = false
-          ElementPlus.ElMessage.success('已加载缓存结果')
+          msg.success('已加载缓存结果')
           return
         }
         if (!data.started) {
@@ -469,7 +664,7 @@ const TaskDetail = {
         }
         this.pollEvalStatus()
       } catch (e) {
-        ElementPlus.ElMessage.error('评估失败: ' + e.message)
+        msg.error('评估失败: ' + e.message)
         this.evalLoading = false
       }
     },
@@ -494,19 +689,19 @@ const TaskDetail = {
             this.stopEvalPoll()
             this.evalLoading = false
             if (data.error) {
-              ElementPlus.ElMessage.error('评估失败: ' + data.error)
+              msg.error('评估失败: ' + data.error)
             } else if (data.metrics) {
               this.evalMetrics = data.metrics
               this.evalCached = false
               this.evalEvaluatedAt = new Date().toISOString()
               this.loadTask(this.task.id)
-              ElementPlus.ElMessage.success('评估完成')
+              msg.success('评估完成')
             }
           }
         } catch (e) {}
       }
       await poll()
-      this.evalPollTimer = setInterval(poll, 1500)
+      this.evalPollTimer = setInterval(poll, POLL_INTERVAL_EVAL)
     },
     syncEvalFromTask() {
       const cached = this.task?.eval_metrics?.[this.evalSplit]
@@ -520,12 +715,33 @@ const TaskDetail = {
         this.evalEvaluatedAt = null
       }
     },
+    _augmentToStrategies(aug) {
+      const all = ['horizontal_flip', 'vertical_flip', 'color_jitter', 'blur', 'random_crop', 'cutout', 'mixup', 'mosaic']
+      if (aug === false || aug == null) return []
+      if (aug === true) return ['horizontal_flip', 'vertical_flip', 'color_jitter', 'blur']
+      if (typeof aug === 'object') return all.filter(k => aug[k])
+      return ['horizontal_flip', 'vertical_flip', 'color_jitter', 'blur']
+    },
+    _strategiesToAugment(enabled, strategies) {
+      const all = ['horizontal_flip', 'vertical_flip', 'color_jitter', 'blur', 'random_crop', 'cutout', 'mixup', 'mosaic']
+      if (!enabled) return false
+      const sel = strategies || ['horizontal_flip', 'vertical_flip', 'color_jitter', 'blur']
+      const out = {}
+      all.forEach(k => { out[k] = sel.includes(k) })
+      return out
+    },
+    formatAugment(aug) {
+      if (aug === false || aug == null) return '关闭'
+      if (aug === true) return '开启（全部）'
+      const names = { horizontal_flip: '水平翻转', vertical_flip: '垂直翻转', color_jitter: '色彩抖动', blur: '高斯模糊', random_crop: '随机裁剪', cutout: 'Cutout', mixup: 'Mixup', mosaic: 'Mosaic' }
+      const sel = Object.keys(aug).filter(k => aug[k]).map(k => names[k] || k)
+      return sel.length ? sel.join('、') : '关闭'
+    },
     formatEvalTime(iso) {
       if (!iso) return ''
       try {
-        const d = new Date(iso)
-        return d.toLocaleString('zh-CN')
-      } catch (_) {
+        return new Date(iso).toLocaleString('zh-CN')
+      } catch {
         return iso
       }
     },
@@ -538,20 +754,15 @@ const TaskDetail = {
           this.predImages = data.images || []
           this.predMetrics = data.metrics || null
         } else {
-          const err = await resp.json()
-          ElementPlus.ElMessage.error(err.detail || '加载失败')
+          msg.error(await parseApiError(resp))
         }
       } catch (e) {
-        ElementPlus.ElMessage.error('请求失败')
+        msg.error('请求失败')
       } finally {
         this.predLoading = false
       }
     },
-    statusType(s) {
-      return { pending: 'info', queued: 'warning', running: '', completed: 'success', failed: 'danger', stopped: 'warning' }[s] || 'info'
-    },
-    statusText(s) {
-      return { pending: '等待中', queued: '排队中', running: '训练中', completed: '已完成', failed: '失败', stopped: '已停止' }[s] || s
-    },
+    statusType: statusType,
+    statusText: statusText,
   }
 }

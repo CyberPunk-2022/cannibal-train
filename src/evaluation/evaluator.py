@@ -27,7 +27,7 @@ def run_evaluation(
     num_classes: int,
     class_names: list[str],
     *,
-    score_threshold: float = 0.05,
+    score_threshold: float = 0.5,
     progress_file: Any = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
     """
@@ -45,7 +45,16 @@ def run_evaluation(
     _logged_input_stats = False
 
     with torch.no_grad():
-        for batch in tqdm(loader, desc="Eval", unit="batch", file=progress_file):
+        for batch in tqdm(
+            loader,
+            desc="Eval",
+            unit="batch",
+            file=progress_file,
+            ascii=True,
+            ncols=100,
+            dynamic_ncols=False,
+            bar_format="{desc}: {percentage:3.0f}%|{bar:40}| {n:4d}/{total:4d} [{elapsed}<{remaining}, {rate_fmt}]",
+        ):
             images = batch["images"].to(device)
             if not _logged_input_stats:
                 logger.info(
@@ -125,7 +134,7 @@ def evaluate_checkpoint(
     *,
     batch_size: int = 16,
     num_workers: int = 8,
-    score_threshold: float = 0.05,
+    score_threshold: float = 0.5,
     iou_thresholds: list[float] | None = None,
     return_predictions: bool = False,
     progress_file: Any = None,

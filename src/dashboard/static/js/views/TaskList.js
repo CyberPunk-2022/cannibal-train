@@ -105,7 +105,7 @@ const TaskList = {
   },
   async created() {
     await this.loadTasks()
-    this.timer = setInterval(() => this.loadTasks(), 3000)
+    this.timer = setInterval(() => this.loadTasks(), POLL_INTERVAL_TASKS)
   },
   mounted() {
     this._sortable = null
@@ -158,34 +158,25 @@ const TaskList = {
         this.tasks = await resp.json()
       } catch (e) { console.error(e) }
     },
-    statusType(s) {
-      return { pending: 'info', queued: 'warning', running: '', completed: 'success', failed: 'danger', stopped: 'warning' }[s] || 'info'
-    },
-    statusText(s) {
-      return { pending: '等待中', queued: '排队中', running: '训练中', completed: '已完成', failed: '失败', stopped: '已停止' }[s] || s
-    },
-    formatTime(iso) {
-      if (!iso) return '-'
-      const d = new Date(iso)
-      return d.toLocaleString('zh-CN')
-    },
+    statusType: statusType,
+    statusText: statusText,
+    formatTime: formatTime,
     async startTask(id) {
       try {
         const resp = await fetch(`/api/tasks/${id}/start`, { method: 'POST' })
         if (!resp.ok) {
-          const err = await resp.json()
-          ElementPlus.ElMessage.error(err.detail || '启动失败')
+          msg.error(await parseApiError(resp))
           return
         }
         const result = await resp.json()
         await this.loadTasks()
         if (result.status === 'queued') {
-          ElementPlus.ElMessage.info('已加入队列，前序任务完成后自动开始')
+          msg.info('已加入队列，前序任务完成后自动开始')
         } else {
-          ElementPlus.ElMessage.success('任务已启动')
+          msg.success('任务已启动')
         }
       } catch (e) {
-        ElementPlus.ElMessage.error('启动失败: ' + e.message)
+        msg.error('启动失败: ' + e.message)
       }
     },
     async cancelQueue(id) {
@@ -193,18 +184,18 @@ const TaskList = {
         await fetch(`/api/tasks/${id}/stop`, { method: 'POST' })
         await this.loadTasks()
         if (this._sortable) { this._sortable.destroy(); this._sortable = null }
-        ElementPlus.ElMessage.info('已取消排队')
+        msg.info('已取消排队')
       } catch (e) {
-        ElementPlus.ElMessage.error('取消失败')
+        msg.error('取消失败')
       }
     },
     async stopTask(id) {
       try {
         await fetch(`/api/tasks/${id}/stop`, { method: 'POST' })
         await this.loadTasks()
-        ElementPlus.ElMessage.warning('任务已停止')
+        msg.warning('任务已停止')
       } catch (e) {
-        ElementPlus.ElMessage.error('停止失败')
+        msg.error('停止失败')
       }
     },
     async deleteTask(id) {
@@ -213,7 +204,7 @@ const TaskList = {
         await fetch(`/api/tasks/${id}`, { method: 'DELETE' })
         await this.loadTasks()
         if (this._sortable) { this._sortable.destroy(); this._sortable = null }
-        ElementPlus.ElMessage.success('已删除')
+        msg.success('已删除')
       } catch (e) {}
     },
   }

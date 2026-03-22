@@ -31,6 +31,15 @@ const ConfigForm = {
       </el-row>
       <el-row :gutter="16">
         <el-col :span="12">
+          <el-form-item label="DataLoader 进程数 (num_workers)">
+            <el-tooltip content="0=主进程加载；&gt;0 用子进程预取。Windows 上若卡死可改回 0。" placement="top">
+              <el-input-number v-model="form.num_workers" :min="0" :max="32" style="width:100%" />
+            </el-tooltip>
+          </el-form-item>
+        </el-col>
+      </el-row>
+      <el-row :gutter="16">
+        <el-col :span="12">
           <el-form-item label="学习率 (lr)">
             <el-input v-model="form.lr" placeholder="1e-4" />
           </el-form-item>
@@ -57,6 +66,12 @@ const ConfigForm = {
           </el-form-item>
         </el-col>
       </el-row>
+      <el-form-item label="CUDA 同步 (CUDA_LAUNCH_BLOCKING)">
+        <el-tooltip content="开启：每个 CUDA 调用与 CPU 同步，便于对齐报错、复现部分 Windows 卡死，GPU 利用率可能偏低。关闭：异步调度，吞吐通常更高。" placement="top">
+          <el-switch v-model="form.cuda_launch_blocking" />
+        </el-tooltip>
+        <span style="font-size:12px;color:var(--el-text-color-secondary);margin-left:10px;">默认关闭（异步）；排错时再开</span>
+      </el-form-item>
       <el-divider content-position="left">数据增强</el-divider>
       <el-row :gutter="16">
         <el-col :span="8">
@@ -64,10 +79,19 @@ const ConfigForm = {
             <el-switch v-model="form.augment" />
           </el-form-item>
         </el-col>
-        <el-col :span="16">
-          <div style="font-size:12px;color:#909399;line-height:1.6;padding-top:28px;">
-            随机水平/垂直翻转、色彩抖动、高斯模糊
-          </div>
+        <el-col :span="16" v-if="form.augment">
+          <el-checkbox-group v-model="form.augmentStrategies" style="font-size:14px;">
+            <div style="display:flex;flex-wrap:wrap;gap:10px 20px;padding-top:8px;">
+              <el-checkbox label="horizontal_flip">水平翻转</el-checkbox>
+              <el-checkbox label="vertical_flip">垂直翻转</el-checkbox>
+              <el-checkbox label="color_jitter">色彩抖动</el-checkbox>
+              <el-checkbox label="blur">高斯模糊</el-checkbox>
+              <el-checkbox label="random_crop">随机裁剪</el-checkbox>
+              <el-checkbox label="cutout">Cutout</el-checkbox>
+              <el-checkbox label="mixup">Mixup</el-checkbox>
+              <el-checkbox label="mosaic">Mosaic</el-checkbox>
+            </div>
+          </el-checkbox-group>
         </el-col>
       </el-row>
       <el-divider content-position="left">早停策略</el-divider>
@@ -77,11 +101,32 @@ const ConfigForm = {
             <el-switch v-model="form.early_stop_enabled" />
           </el-form-item>
         </el-col>
+        <el-col :span="8">
+          <el-form-item label="诊断模式（卡死定位）">
+            <el-tooltip content="开启后在 train.log 打 trace，卡死时看最后一行可定位卡点" placement="top">
+              <el-switch v-model="form.debug_train" />
+            </el-tooltip>
+          </el-form-item>
+        </el-col>
         <el-col :span="16">
           <el-form-item label="耐心轮数（Val Loss 连续多少轮不降则停止）">
             <el-input-number v-model="form.early_stop_patience" :min="3" :max="50"
                              :disabled="!form.early_stop_enabled" style="width:100%" />
           </el-form-item>
+        </el-col>
+      </el-row>
+      <el-divider content-position="left">评估参数</el-divider>
+      <el-row :gutter="16">
+        <el-col :span="12">
+          <el-form-item label="置信度阈值 (score_threshold)">
+            <el-input-number v-model="form.score_threshold" :min="0.01" :max="0.99" :step="0.01"
+                             :precision="2" style="width:100%" placeholder="评估时过滤低置信度框" />
+          </el-form-item>
+        </el-col>
+        <el-col :span="12">
+          <div style="font-size:12px;color:#909399;line-height:1.6;padding-top:28px;">
+            用于测试/验证集评估，过低会拉低 Precision
+          </div>
         </el-col>
       </el-row>
     </el-form>
@@ -94,13 +139,18 @@ const ConfigForm = {
         model_config: 'configs/models/retinanet.yaml',
         epochs: 50,
         batch_size: 16,
+        num_workers: 8,
         lr: '1e-4',
         weight_decay: '1e-4',
         image_size: 640,
         amp: true,
         augment: true,
+        augmentStrategies: ['horizontal_flip', 'vertical_flip', 'color_jitter', 'blur'],
         early_stop_enabled: false,
         early_stop_patience: 10,
+        debug_train: false,
+        cuda_launch_blocking: false,
+        score_threshold: 0.5,
       }
     }
   },
@@ -115,6 +165,7 @@ const ConfigForm = {
         const d = cfg.defaults
         if (d.epochs != null) this.form.epochs = d.epochs
         if (d.batch_size != null) this.form.batch_size = d.batch_size
+        if (d.num_workers != null) this.form.num_workers = d.num_workers
         if (d.lr != null) this.form.lr = String(d.lr)
         if (d.weight_decay != null) this.form.weight_decay = String(d.weight_decay)
         if (d.image_size != null) this.form.image_size = d.image_size

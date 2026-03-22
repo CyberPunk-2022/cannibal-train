@@ -2,7 +2,7 @@
  * 模型对比页：选择多个已完成任务，表格 + 雷达图对比。
  */
 const ModelCompare = {
-  components: { MetricsChart },
+  components: {},
   template: `
     <div>
       <h2 style="font-size:20px;font-weight:600;margin-bottom:20px;">模型对比</h2>
@@ -181,7 +181,15 @@ const ModelCompare = {
     drawRadar(data) {
       if (!this.$refs.radarEl) return
       if (this.radarChart) this.radarChart.dispose()
+      const isDark = document.documentElement.classList.contains('dark')
+      // 不用 ECharts 内置 dark 主题（会铺紫/蓝底色）；与 MetricsChart 一致用透明底 + 自配文字/网格色，贴合卡片背景
       this.radarChart = echarts.init(this.$refs.radarEl)
+      const text = isDark ? '#e5eaf3' : '#303133'
+      const axisName = isDark ? '#a3a6ad' : '#909399'
+      const line = isDark ? '#414243' : '#e4e7ed'
+      const band = isDark
+        ? ['rgba(255,255,255,0.03)', 'rgba(255,255,255,0.06)']
+        : ['rgba(0,0,0,0.02)', 'rgba(0,0,0,0.04)']
 
       const classNames = Object.keys(data[0].per_class)
       const indicator = classNames.map(c => ({ name: c, max: 1 }))
@@ -191,8 +199,18 @@ const ModelCompare = {
       }))
 
       this.radarChart.setOption({
-        legend: { bottom: 0 },
-        radar: { indicator, radius: '65%' },
+        backgroundColor: 'transparent',
+        textStyle: { color: text },
+        tooltip: { trigger: 'item' },
+        legend: { bottom: 0, textStyle: { color: text } },
+        radar: {
+          indicator,
+          radius: '65%',
+          axisName: { color: axisName },
+          axisLine: { lineStyle: { color: line } },
+          splitLine: { lineStyle: { color: line } },
+          splitArea: { show: true, areaStyle: { color: band } },
+        },
         series: [{ type: 'radar', data: seriesData }],
       })
     },

@@ -3,7 +3,6 @@
 """
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +11,18 @@ from torch.utils.data import DataLoader
 
 from .dataset import CottonDataset
 from .transforms import get_train_transforms, get_eval_transforms
-from .augmentation import DetectionAugment
+from .augmentation import DetectionAugment, AugmentPipeline, DEFAULT_STRATEGIES, _parse_strategies
+
+
+def _build_augment(config: dict[str, Any] | bool | None, image_size: tuple[int, int]) -> Any:
+    """根据配置构建 augment，支持 Mosaic/Mixup 时返回 AugmentPipeline。"""
+    single = DetectionAugment.from_config(config)
+    if single is None:
+        return None
+    strategies = _parse_strategies(config)
+    if strategies.get("mosaic") or strategies.get("mixup"):
+        return AugmentPipeline(single, strategies, image_size=image_size)
+    return single
 
 
 def _collate_fn(batch: list[dict[str, Any]]) -> dict[str, Any]:
@@ -47,8 +57,8 @@ def build_dataset(
         if is_train
         else get_eval_transforms(size=image_size)
     )
-    use_augment = is_train and cfg.get("train", {}).get("augment", True)
-    augment = DetectionAugment() if use_augment else None
+    augment_cfg = cfg.get("train", {}).get("augment", True) if is_train else False
+    augment = _build_augment(augment_cfg, image_size)
 
     return CottonDataset(
         data_root=data_root,
@@ -72,10 +82,8 @@ def build_dataloader(
     pin_memory: bool = True,
 ) -> DataLoader[dict[str, Any]]:
     """构建 DataLoader；训练时 shuffle=True，验证/测试 shuffle=False。
-    Windows 上 num_workers>0 易导致 DataLoader 子进程死锁、训练卡死，自动改为 0。
+    num_workers、pin_memory 由调用方与配置决定；若在 Windows 上 DataLoader 卡死，可将 train.num_workers 设为 0。
     """
-    if sys.platform == "win32" and num_workers > 0:
-        num_workers = 0
     dataset = build_dataset(cfg, split, is_train=is_train, image_size=image_size)
     return DataLoader(
         dataset,

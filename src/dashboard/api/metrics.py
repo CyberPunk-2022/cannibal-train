@@ -8,6 +8,8 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 
+from src.training.metrics_logger import MetricsLogger
+
 router = APIRouter(prefix="/api/metrics", tags=["metrics"])
 
 _store = None
@@ -23,7 +25,6 @@ def get_metrics(task_id: str) -> list[dict[str, Any]]:
     task = _store.get_task(task_id)
     if task is None:
         raise HTTPException(404, "任务不存在")
-    from src.training.metrics_logger import MetricsLogger
     ml = MetricsLogger(task["metrics_log"])
     return ml.read_all()
 

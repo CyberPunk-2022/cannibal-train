@@ -15,6 +15,11 @@ from typing import Any
 
 import torch
 import torch.nn as nn
+from ultralytics import YOLO
+from ultralytics.cfg import get_cfg
+from ultralytics.nn.tasks import DetectionModel, RTDETRDetectionModel
+from ultralytics.utils.nms import non_max_suppression
+from ultralytics.utils.ops import xywh2xyxy
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +58,6 @@ class UltralyticsDetector(nn.Module):
 
         det_model = self._create_model(model_name, num_classes, pretrained)
 
-        from ultralytics.cfg import get_cfg
         det_model.args = get_cfg()
 
         if not hasattr(det_model, "nc"):
@@ -67,8 +71,6 @@ class UltralyticsDetector(nn.Module):
 
     @staticmethod
     def _create_model(name: str, nc: int, pretrained: bool) -> nn.Module:
-        from ultralytics import YOLO
-
         if pretrained:
             pt_path = _ultralytics_weights_dir() / f"{name}.pt"
             pre = YOLO(str(pt_path))
@@ -83,9 +85,7 @@ class UltralyticsDetector(nn.Module):
     @staticmethod
     def _build_from_yaml(name: str, nc: int) -> nn.Module:
         if "rtdetr" in name.lower():
-            from ultralytics.nn.tasks import RTDETRDetectionModel
             return RTDETRDetectionModel(cfg=f"{name}.yaml", nc=nc)
-        from ultralytics.nn.tasks import DetectionModel
         return DetectionModel(cfg=f"{name}.yaml", nc=nc)
 
     @staticmethod
@@ -196,8 +196,6 @@ class UltralyticsDetector(nn.Module):
     def _post_yolo(
         self, preds: Any, images: torch.Tensor,
     ) -> list[dict[str, Any]]:
-        from ultralytics.utils.nms import non_max_suppression
-
         dets = non_max_suppression(
             preds, conf_thres=0.05, iou_thres=0.45, nc=self.num_classes,
         )
@@ -216,8 +214,6 @@ class UltralyticsDetector(nn.Module):
     def _post_rtdetr(
         self, preds: Any, images: torch.Tensor,
     ) -> list[dict[str, Any]]:
-        from ultralytics.utils.ops import xywh2xyxy
-
         if isinstance(preds, (list, tuple)):
             pred = preds[0] if len(preds) == 1 else preds[-1]
             if not isinstance(pred, torch.Tensor):

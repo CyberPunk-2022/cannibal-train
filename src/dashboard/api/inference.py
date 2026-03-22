@@ -5,10 +5,18 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 from pathlib import Path
 from typing import Any
 
+import cv2
+import numpy as np
+import yaml
 from fastapi import APIRouter, HTTPException, Query
+
+from src.dashboard.core.eval_lock import check_can_start_eval, set_eval_in_progress
+from src.evaluation import evaluate_checkpoint
+from src.utils import merge_config
 
 router = APIRouter(prefix="/api/inference", tags=["inference"])
 
@@ -37,22 +45,20 @@ def get_predictions(task_id: str, max_images: int = Query(8, ge=1, le=50)) -> di
     if not ckpt.exists():
         raise HTTPException(404, "尚无可用的 checkpoint")
 
-    from src.dashboard.core.eval_lock import check_can_start_eval, set_eval_in_progress
     check_can_start_eval(_store)
 
     set_eval_in_progress(True)
     try:
-        import yaml
-        import torch
-        import cv2
-        import numpy as np
-        from src.evaluation import evaluate_checkpoint
-        from src.utils import merge_config
-
         config = task["config"]
+        train = config.get("train") or {}
+        try:
+            nw = int(train.get("num_workers", 8))
+        except (TypeError, ValueError):
+            nw = 8
+        nw = max(0, min(nw, 64))
         metrics, preds, gts, image_paths = evaluate_checkpoint(
             config, str(ckpt), split="test",
-            batch_size=4, num_workers=0, return_predictions=True,
+            batch_size=4, num_workers=nw, return_predictions=True,
         )
 
         class_names = list(config.get("class_names", []))
@@ -102,9 +108,6 @@ def get_predictions(task_id: str, max_images: int = Query(8, ge=1, le=50)) -> di
 
 def _load_image(img_path: str, config: dict) -> Any:
     """尝试从文件路径或 LabelMe JSON 中加载图片。"""
-    import cv2
-    import numpy as np
-
     p = Path(img_path)
     if p.suffix in (".jpg", ".png", ".bmp"):
         img = cv2.imread(str(p))
@@ -118,9 +121,8 @@ def _load_image(img_path: str, config: dict) -> Any:
         json_path = data_root / images_dir / (p.stem + ".json")
 
     if json_path.exists():
-        import json as json_mod
         with open(json_path, encoding="utf-8") as f:
-            data = json_mod.load(f)
+            data = json.load(f)
         if "imageData" in data and data["imageData"]:
             raw = base64.b64decode(data["imageData"])
             arr = np.frombuffer(raw, dtype=np.uint8)

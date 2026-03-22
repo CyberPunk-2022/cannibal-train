@@ -1,0 +1,19 @@
+# 训练看板 — 告警默认参数（随仓库版本管理）
+# 运行时可在 output/dashboard/alert_config.yaml 覆盖同名字段（与 tasks.json 同目录）
+
+# ---- GPU 低利用率告警 TRN_GPU_IDLE ----
+enabled: true
+poll_interval_sec: 30.0
+gpu_util_threshold_pct: 30
+gpu_low_duration_sec: 180
+cooldown_sec: 3600
+max_alert_lines: 10000
+
+# TRN_GPU_IDLE 触发后对训练 PID 执行 py-spy dump，线程栈写入看板日志（过长则另存 output/dashboard/pyspy_dumps/）
+trn_gpu_idle_pyspy_dump: true
+pyspy_timeout_sec: 30
+pyspy_log_max_bytes: 100000
+
+# ---- 启动训练前残留 train.py 检测 TRN_RESIDUAL_TRAIN ----
+residual_train_guard_enabled: true
+residual_train_guard_kill: true

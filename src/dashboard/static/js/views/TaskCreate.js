@@ -2,7 +2,7 @@
  * 新建任务页：左侧表单 + 右侧 YAML 预览。
  */
 const TaskCreate = {
-  components: { ConfigForm },
+  components: {},
   template: `
     <div>
       <div style="display:flex;align-items:center;margin-bottom:20px;">
@@ -49,10 +49,14 @@ const TaskCreate = {
         '  batch_size: ' + (f.batch_size || 16),
         '  epochs: ' + (f.epochs || 50),
         '  amp: ' + (f.amp !== false ? 'true' : 'false'),
-        '  num_workers: 8',
+        '  cuda_launch_blocking: ' + (f.cuda_launch_blocking !== false ? 'true' : 'false'),
+        '  num_workers: ' + (f.num_workers != null && f.num_workers !== '' ? f.num_workers : 8),
         '  pin_memory: true',
-        '  augment: ' + (f.augment !== false ? 'true' : 'false'),
+        '  augment: ' + (f.augment === false ? 'false' : (f.augmentStrategies || ['horizontal_flip', 'vertical_flip', 'color_jitter', 'blur']).join(', ')),
         '  early_stop_patience: ' + (f.early_stop_enabled ? (f.early_stop_patience || 10) : '0  # 已关闭'),
+        '',
+        'eval:',
+        '  score_threshold: ' + (f.score_threshold ?? 0.5),
         '',
         'optimizer:',
         '  name: "adamw"',
@@ -73,15 +77,15 @@ const TaskCreate = {
           if (resp.ok) {
             const result = await resp.json()
             if (result.status === 'queued') {
-              ElementPlus.ElMessage.info('任务已创建，已加入队列等待执行')
+              msg.info('任务已创建，已加入队列等待执行')
             } else {
-              ElementPlus.ElMessage.success('任务已创建并启动')
+              msg.success('任务已创建并启动')
             }
           } else {
-            ElementPlus.ElMessage.warning('任务已创建，但启动失败')
+            msg.warning('任务已创建，但启动失败')
           }
         } catch(e) {
-          ElementPlus.ElMessage.warning('任务已创建，但启动失败')
+          msg.warning('任务已创建，但启动失败')
         }
         this.$router.push('/task/' + task.id)
       }
@@ -89,7 +93,7 @@ const TaskCreate = {
     async submitOnly() {
       const task = await this.createTask()
       if (task) {
-        ElementPlus.ElMessage.success('任务已创建')
+        msg.success('任务已创建')
         this.$router.push('/')
       }
     },
@@ -105,8 +109,18 @@ const TaskCreate = {
               epochs: f.epochs || 50,
               batch_size: f.batch_size || 16,
               amp: f.amp !== false,
-              augment: f.augment !== false,
+              augment: (() => {
+                if (f.augment === false) return false
+                const all = ['horizontal_flip', 'vertical_flip', 'color_jitter', 'blur', 'random_crop', 'cutout', 'mixup', 'mosaic']
+                const sel = f.augmentStrategies || ['horizontal_flip', 'vertical_flip', 'color_jitter', 'blur']
+                const out = {}
+                all.forEach(k => { out[k] = sel.includes(k) })
+                return out
+              })(),
               early_stop_patience: f.early_stop_enabled ? (f.early_stop_patience || 10) : 0,
+              debug_train: !!f.debug_train,
+              cuda_launch_blocking: f.cuda_launch_blocking !== false,
+              num_workers: typeof f.num_workers === 'number' ? f.num_workers : 8,
             },
             optimizer: {
               lr: parseFloat(f.lr) || 1e-4,
@@ -114,6 +128,9 @@ const TaskCreate = {
             },
             model: {
               image_size: [f.image_size || 640, f.image_size || 640],
+            },
+            eval: {
+              score_threshold: typeof f.score_threshold === 'number' ? f.score_threshold : 0.5,
             },
           }
         }
@@ -123,13 +140,12 @@ const TaskCreate = {
           body: JSON.stringify(body),
         })
         if (!resp.ok) {
-          const err = await resp.json()
-          ElementPlus.ElMessage.error(err.detail || '创建失败')
+          msg.error(await parseApiError(resp))
           return null
         }
         return await resp.json()
       } catch (e) {
-        ElementPlus.ElMessage.error('请求失败')
+        msg.error('请求失败')
         return null
       } finally {
         this.submitting = false

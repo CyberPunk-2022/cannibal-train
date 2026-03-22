@@ -9,6 +9,8 @@ import json
 from pathlib import Path
 from typing import Any, Callable, Awaitable
 
+from .db import TaskStore
+
 
 class MetricsMonitor:
     """异步轮询 JSONL 文件，发现新行时调用回调。"""
@@ -45,7 +47,6 @@ class MetricsMonitor:
                 pass
 
     async def _poll_loop(self) -> None:
-        from .db import TaskStore
         while self._running:
             for task_id in list(self._watches.keys()):
                 task_store: TaskStore | None = getattr(self, "_store", None)

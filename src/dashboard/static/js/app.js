@@ -22,6 +22,7 @@ const routes = [
   { path: '/create', component: TaskCreate || Fallback },
   { path: '/task/:id', component: TaskDetail || Fallback },
   { path: '/compare', component: ModelCompare || Fallback },
+  { path: '/alerts', component: AlertsHistory || Fallback },
 ]
 
 const router = createRouter({
@@ -34,6 +35,7 @@ const app = createApp({
     const route = useRoute()
     const activeRoute = computed(() => {
       if (route.path.startsWith('/task/')) return '/'
+      if (route.path === '/alerts') return '/alerts'
       return route.path
     })
     const zhCn = typeof ElementPlusLocaleZhCn !== 'undefined' ? ElementPlusLocaleZhCn : {}
@@ -75,7 +77,7 @@ const app = createApp({
             clearTimeout(t)
             if (r.ok) { clearInterval(healthTimer); location.reload() }
           } catch {}
-        }, 2000)
+        }, POLL_INTERVAL_HEALTH)
       }
     }
 

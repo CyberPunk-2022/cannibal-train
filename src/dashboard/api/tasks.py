@@ -3,14 +3,25 @@
 """
 from __future__ import annotations
 
+import copy
+import json
 import logging
+import shutil
 import threading
+import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel
+import torch
+import yaml
+from fastapi import APIRouter, Body, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from ..core.eval_lock import check_can_start_eval, set_eval_in_progress
+from src.evaluation import evaluate_checkpoint
+from src.utils import merge_config
 
 router = APIRouter(prefix="/api/tasks", tags=["tasks"])
 
@@ -32,6 +43,12 @@ class TaskCreateRequest(BaseModel):
     name: str
     model_config_path: str = "configs/models/retinanet.yaml"
     overrides: dict[str, Any] = {}
+
+
+class ResumeRequest(BaseModel):
+    overrides: dict[str, Any] = Field(default_factory=dict)
+    """额外训练轮数：新任务 config.train.epochs = checkpoint 已完成轮数 + extra_epochs（不是「原任务计划 50 + 10」）。"""
+    extra_epochs: int = 10
 
 
 @router.get("")
@@ -72,7 +89,6 @@ def start_eval(
             "evaluated_at": cached.get("evaluated_at"),
         }
 
-    from ..core.eval_lock import check_can_start_eval, set_eval_in_progress
     check_can_start_eval(_store)
 
     out_dir = Path(task["output_dir"])
@@ -95,20 +111,24 @@ def start_eval(
         }
 
     def _run() -> None:
-        import logging as _log
         set_eval_in_progress(True)
         try:
             log_file = open(log_path, "w", encoding="utf-8", buffering=1)
             log_file.write(f"[INFO] 开始在 {split} 集上评估，加载 checkpoint...\n")
             log_file.flush()
-            handler = _log.StreamHandler(log_file)
-            handler.setFormatter(_log.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
-            _eval_logger = _log.getLogger("src.evaluation.evaluator")
+            handler = logging.StreamHandler(log_file)
+            handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+            _eval_logger = logging.getLogger("src.evaluation.evaluator")
             _eval_logger.addHandler(handler)
             try:
-                from src.evaluation import evaluate_checkpoint
                 config = task["config"]
-                metrics = evaluate_checkpoint(config, str(ckpt), split=split, progress_file=log_file)
+                score_thr = config.get("eval", {}).get("score_threshold", 0.5)
+                metrics = evaluate_checkpoint(
+                    config, str(ckpt), split=split,
+                    score_threshold=score_thr,
+                    num_workers=_train_num_workers(config),
+                    progress_file=log_file,
+                )
                 metrics_ser = _serialize_metrics(metrics)
                 new_eval = dict(eval_metrics) if isinstance(eval_metrics, dict) else {}
                 new_eval[split] = {"metrics": metrics_ser, "evaluated_at": datetime.now(timezone.utc).isoformat()}
@@ -132,7 +152,6 @@ def start_eval(
                 if task_id in _eval_jobs:
                     _eval_jobs[task_id]["running"] = False
 
-    import threading
     threading.Thread(target=_run, daemon=True).start()
     return {"started": True, "cached": False}
 
@@ -189,7 +208,6 @@ def get_eval(
             "evaluated_at": cached.get("evaluated_at"),
         }
 
-    from ..core.eval_lock import check_can_start_eval, set_eval_in_progress
     check_can_start_eval(_store)
 
     out_dir = Path(task["output_dir"])
@@ -201,10 +219,13 @@ def get_eval(
 
     set_eval_in_progress(True)
     try:
-        from src.evaluation import evaluate_checkpoint
-
         config = task["config"]
-        metrics = evaluate_checkpoint(config, str(ckpt), split=split)
+        score_thr = config.get("eval", {}).get("score_threshold", 0.5)
+        metrics = evaluate_checkpoint(
+            config, str(ckpt), split=split,
+            score_threshold=score_thr,
+            num_workers=_train_num_workers(config),
+        )
     except Exception as e:
         raise HTTPException(500, f"评估失败: {e}") from e
     finally:
@@ -228,9 +249,17 @@ def get_eval(
     }
 
 
+def _train_num_workers(config: dict[str, Any]) -> int:
+    nw = (config.get("train") or {}).get("num_workers", 8)
+    try:
+        n = int(nw)
+    except (TypeError, ValueError):
+        return 8
+    return max(0, min(n, 64))
+
+
 def _serialize_metrics(m: dict[str, Any]) -> dict[str, Any]:
     """将 metrics 转为 JSON 可序列化格式（处理 numpy/torch 标量）。"""
-    import json
 
     def _default(obj: Any) -> Any:
         if hasattr(obj, "item"):
@@ -242,8 +271,6 @@ def _serialize_metrics(m: dict[str, Any]) -> dict[str, Any]:
 
 @router.post("")
 def create_task(req: TaskCreateRequest) -> dict[str, Any]:
-    import yaml
-
     root = _manager.root
     cfg_path = root / req.model_config_path
     if not cfg_path.exists():
@@ -259,14 +286,12 @@ def create_task(req: TaskCreateRequest) -> dict[str, Any]:
     else:
         data_cfg = {}
 
-    from src.utils import merge_config
     config = merge_config(model_cfg, data_cfg)
 
     if req.overrides:
         _deep_update(config, req.overrides)
 
     task_id_prefix = req.name.replace(" ", "_")[:20]
-    import uuid
     short_id = uuid.uuid4().hex[:8]
     output_dir = str(root / "output" / "dashboard" / f"{task_id_prefix}_{short_id}")
 
@@ -280,10 +305,12 @@ def create_task(req: TaskCreateRequest) -> dict[str, Any]:
 
 
 @router.post("/{task_id}/resume")
-def resume_task(task_id: str) -> dict[str, Any]:
-    """基于既有任务创建一个“续训任务”，从其 checkpoint 继续训练。"""
-    import copy
+def resume_task(task_id: str, req: ResumeRequest = Body(default=ResumeRequest())) -> dict[str, Any]:
+    """基于既有任务创建一个“续训任务”，从其 checkpoint 继续训练。
 
+    body: ``overrides`` 同创建任务；``extra_epochs`` 表示在 **当前 checkpoint 已完成轮数** 之上再训多少轮
+    （总目标 epoch = checkpoint.epoch + 1 + extra_epochs，与早停提前结束时原 train.epochs 无关）。
+    """
     root = _manager.root
     task = _store.get_task(task_id)
     if task is None:
@@ -302,18 +329,32 @@ def resume_task(task_id: str) -> dict[str, Any]:
     else:
         raise HTTPException(400, "尚无可用于继续训练的 checkpoint（best.pth / last.pth）")
 
+    ckpt_epoch = 0
+    try:
+        state = torch.load(ckpt, map_location="cpu", weights_only=False)
+        ckpt_epoch = int(state.get("epoch", 0))
+    except Exception:
+        pass
+    # checkpoint 中 epoch 为刚结束那一轮的 0-based 索引；已完成轮数（1-based）= ckpt_epoch + 1
+    completed_epochs = ckpt_epoch + 1
+
     base_name = task["name"] or "训练任务"
     new_name = f"{base_name} - 续训"
     task_id_prefix = new_name.replace(" ", "_")[:20]
-    import uuid
-
     short_id = uuid.uuid4().hex[:8]
     new_output_dir = str(root / "output" / "dashboard" / f"{task_id_prefix}_{short_id}")
 
     config = copy.deepcopy(task["config"])
-    # 续训需增加 epochs，否则 start_epoch 已等于原 total 时循环为空，会立即“完成”
-    orig_epochs = config.get("train", {}).get("epochs", 50)
-    config.setdefault("train", {})["epochs"] = orig_epochs + 10
+    overrides = copy.deepcopy(req.overrides) if req.overrides else {}
+    if isinstance(overrides.get("train"), dict) and "epochs" in overrides["train"]:
+        # 忽略前端/旧客户端传入的 train.epochs，统一用 checkpoint + extra_epochs
+        del overrides["train"]["epochs"]
+
+    if overrides:
+        _deep_update(config, overrides)
+
+    extra = max(1, int(req.extra_epochs))
+    config.setdefault("train", {})["epochs"] = completed_epochs + extra
 
     new_task = _store.create_task(
         name=new_name,
@@ -322,15 +363,7 @@ def resume_task(task_id: str) -> dict[str, Any]:
         output_dir=new_output_dir,
     )
 
-    # 从 checkpoint 读取已完成的 epoch，初始化 current_epoch 以便界面正确显示进度
-    ckpt_epoch = 0
-    try:
-        import torch
-        state = torch.load(ckpt, map_location="cpu", weights_only=False)
-        ckpt_epoch = int(state.get("epoch", 0))
-    except Exception:
-        pass
-    current_epoch = ckpt_epoch + 1  # checkpoint 存 0-indexed，界面显示 1-indexed 已完成数
+    current_epoch = completed_epochs  # 与 checkpoint 一致：已完成轮数（下一轮将从 completed_epochs 的下一索引开始）
 
     _store.update_task(new_task["id"], resume_from=str(ckpt), current_epoch=current_epoch)
     return _store.get_task(new_task["id"])
@@ -394,9 +427,6 @@ def update_task(task_id: str, req: TaskUpdateRequest) -> dict[str, Any]:
 
 @router.delete("/{task_id}")
 def delete_task(task_id: str) -> dict[str, str]:
-    import shutil
-    import time
-
     task = _store.get_task(task_id)
     if task is None:
         raise HTTPException(404, "任务不存在")

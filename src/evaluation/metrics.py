@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import numpy as np
 import torch
 from torchvision.ops import box_iou
 
@@ -69,7 +70,6 @@ def _compute_ap_one_class(
 
 def _area_under_pr(p: list[float] | list[int], r: list[float] | list[int]) -> float:
     """P、R 为单调的数组（通常 R 升序），求 PR 曲线下面积。"""
-    import numpy as np
     p_arr = np.asarray(p, dtype=np.float64)
     r_arr = np.asarray(r, dtype=np.float64)
     if len(p_arr) < 2:

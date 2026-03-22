@@ -27,7 +27,7 @@ def main() -> None:
     parser.add_argument("--split", type=str, default="test")
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--num-workers", type=int, default=8)
-    parser.add_argument("--score-threshold", type=float, default=0.05)
+    parser.add_argument("--score-threshold", type=float, default=0.5)
     parser.add_argument("--save-viz", type=str, default=None, help="Save visualization images to this dir")
     parser.add_argument("--max-viz", type=int, default=20, help="Max number of images to visualize when --save-viz")
     args = parser.parse_args()

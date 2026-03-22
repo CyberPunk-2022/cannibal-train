@@ -5,15 +5,47 @@
 from __future__ import annotations
 
 import argparse
+import os
 import random
 import sys
+import traceback
 from pathlib import Path
-
-import torch
-import yaml
 
 import common
 ROOT = common.setup_path()
+
+import yaml
+
+
+def _bootstrap_cuda_launch_blocking_from_config() -> None:
+    """在 import torch 之前根据 --config 中 train.cuda_launch_blocking 设置环境变量（与看板注入二选一即可）。"""
+    ep = argparse.ArgumentParser(add_help=False)
+    ep.add_argument("--config", type=str, default="configs/models/retinanet.yaml")
+    ns, _ = ep.parse_known_args()
+    p = Path(ns.config)
+    if not p.is_file():
+        p = ROOT / ns.config
+    if not p.is_file():
+        return
+    try:
+        with open(p, encoding="utf-8") as f:
+            raw = yaml.safe_load(f) or {}
+    except Exception:
+        return
+    train = raw.get("train") or {}
+    if "cuda_launch_blocking" not in train:
+        return
+    v = train["cuda_launch_blocking"]
+    if isinstance(v, str):
+        on = v.strip().lower() in ("1", "true", "yes")
+    else:
+        on = bool(v)
+    os.environ["COTTON_CUDA_LAUNCH_BLOCKING"] = "1" if on else "0"
+
+
+_bootstrap_cuda_launch_blocking_from_config()
+
+import torch
 
 from src.data import build_dataloader
 from src.models import build_model
@@ -82,7 +114,24 @@ def main() -> None:
     model = model.to(device)
     opt_cfg = cfg.get("optimizer", {})
     lr = opt_cfg.get("lr", 1e-4)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=opt_cfg.get("weight_decay", 1e-4))
+    # Windows + CUDA：默认 foreach=False，避免 _multi_tensor_adam 内对 state_steps 做 _get_value/.item()
+    # 时与 GPU 同步卡死（见 .cursor/rules/rtdetr-training-hang-archive.mdc）。train.adam_foreach 可覆盖。
+    _foreach_def = False if sys.platform == "win32" else True
+    adam_foreach = train_opts.get("adam_foreach", _foreach_def)
+    if isinstance(adam_foreach, str):
+        adam_foreach = adam_foreach.strip().lower() in ("true", "1", "yes")
+    optimizer = torch.optim.AdamW(
+        model.parameters(),
+        lr=lr,
+        weight_decay=opt_cfg.get("weight_decay", 1e-4),
+        foreach=bool(adam_foreach),
+    )
+    logger.info(
+        "AdamW 配置: train.adam_foreach=%r → optimizer.defaults['foreach']=%r (platform=%s)",
+        adam_foreach,
+        optimizer.defaults.get("foreach"),
+        sys.platform,
+    )
     epochs = args.epochs if args.epochs is not None else train_opts.get("epochs", 50)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=lr * 0.01)
 
@@ -90,6 +139,13 @@ def main() -> None:
     if args.resume:
         start_epoch = load_checkpoint(args.resume, model, optimizer=optimizer, scheduler=scheduler, device=device)
         start_epoch += 1
+        # load_state_dict 会用 checkpoint 里的 param_groups 覆盖当前组；旧 ckpt 常带 foreach=True，
+        # 会把上面 AdamW(..., foreach=False) 盖掉，导致仍走 _multi_tensor_adam 卡死。
+        _fe = bool(adam_foreach)
+        optimizer.defaults["foreach"] = _fe
+        for g in optimizer.param_groups:
+            g["foreach"] = _fe
+        logger.info("续训: 已按 train.adam_foreach=%r 写回 optimizer.foreach（覆盖 checkpoint param_groups）", _fe)
 
     out_cfg = cfg.get("output", {})
     out_dir = Path(out_cfg.get("dir", "output")) / out_cfg.get("exp_name", "retinanet")
@@ -163,4 +219,9 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:
+        logger.exception("训练异常退出: %s", e)
+        print(traceback.format_exc(), file=sys.stderr, flush=True)
+        sys.exit(1)
