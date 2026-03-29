@@ -1,202 +1,204 @@
-# 视觉目标检测训练平台
+# Visual Object Detection Training Platform
 
-基于 **PyTorch** 的通用 **目标检测** 训练与评估流水线，配套 **FastAPI Web 看板**：支持**多项目**、**可配置类别**（LabelMe 矩形标注）、**多检测器对比**（torchvision RetinaNet / FCOS 与 Ultralytics YOLOv8 / RT-DETR 等）。
+> **中文文档：** [README_CN.md](README_CN.md)
 
-> 仓库早期聚焦棉花异纤等工业视觉场景，现已抽象为**与具体品类无关**的平台：每个项目自带 `data_root`、`class_names` 与划分策略；默认库内项目名仍可能带历史文案，不影响新建项目用法。
+A **PyTorch**-based **object detection** training and evaluation pipeline with a **FastAPI web dashboard**: **multi-project** workflows, **configurable classes** (LabelMe rectangle JSON), and **multi-detector comparison** (torchvision RetinaNet / FCOS and Ultralytics YOLOv8 / RT-DETR, etc.).
 
-## 环境
+> The repository started from industrial-vision use cases (e.g. foreign-fiber inspection) and is now **domain-agnostic**: each project has its own `data_root`, `class_names`, and split settings. Default seeded project names in the DB may still show legacy wording; new projects are unaffected.
 
-- **Python**：建议 3.12+（`requirements.txt` 注释中示例为 3.13）；**PyTorch（含 CUDA）** 需按本机环境单独安装。
-- **依赖**：`pip install -r requirements.txt`（含 torchvision、ultralytics 等）。
-- **权重**：YOLOv8 / RT-DETR 等预训练权重会下载到项目下的 **`weights/`**（首次训练时自动创建）；若曾下载到根目录的 `yolov8s.pt`、`rtdetr-l.pt`，可移到 `weights/` 后删除根目录副本。
+## Environment
 
-## 第一步：数据层
+- **Python**: 3.12+ recommended (`requirements.txt` comments mention 3.13 as an example). Install **PyTorch (with CUDA)** for your machine separately.
+- **Dependencies**: `pip install -r requirements.txt` (includes torchvision, ultralytics, etc.).
+- **Weights**: YOLOv8 / RT-DETR pretrained weights download into **`weights/`** (created on first training). If you already have `yolov8s.pt` / `rtdetr-l.pt` in the repo root, move them under `weights/` and remove the root copies.
 
-### 1. 配置
+## Step 1: Data layer
 
-- **模板**：`configs/data/default.yaml`（示例类别仅为演示，请按实际标注修改）。
-- 将 `data_root` 指向数据根目录；数据在项目内时可保持 `data_root: "data"`，图像与 LabelMe JSON 放在 `data/images/`（或按 `images_dir` / `annotations_dir`）。
-- `class_names` 须与 LabelMe 中 `label` 一致；`split_ratio` 为 [train, val, test] 比例。
+### 1. Configuration
 
-**多项目时**：也可在看板「项目配置」中维护路径与类别；CLI 脚本仍可用各项目导出/合并后的 YAML。
+- **Template**: `configs/data/default.yaml` (sample class names are illustrative—edit to match your labels).
+- Point `data_root` at your data root; for in-repo data you can keep `data_root: "data"` and put images + LabelMe JSON under `data/images/` (or use `images_dir` / `annotations_dir`).
+- `class_names` must match LabelMe `label` strings; `split_ratio` is [train, val, test].
 
-### 2. 生成划分
+**Multi-project**: paths and classes can also be managed in the dashboard **Project settings**; CLI scripts work with per-project or merged YAML.
 
-在项目根目录执行：
+### 2. Generate splits
+
+From the repository root:
 
 ```bash
 python scripts/generate_splits.py --config configs/data/default.yaml
 ```
 
-会在 `data_root/splits/` 下生成 `train.txt`、`val.txt`、`test.txt`（每行为相对 `data_root` 的 JSON 路径）。
+This writes `train.txt`, `val.txt`, `test.txt` under `data_root/splits/` (each line is a JSON path relative to `data_root`).
 
-### 3. 验证数据管道
+### 3. Verify the data pipeline
 
 ```bash
 python scripts/verify_data.py --config configs/data/default.yaml --split train --batch-size 2
 ```
 
-若输出 `images shape: ...` 且无报错，说明数据层正常。
+If you see `images shape: ...` and no errors, the data layer is OK.
 
-### 4. 代码结构（数据层）
+### 4. Code layout (data)
 
-- `src/data/labelme_parser.py`：LabelMe JSON 解析，rectangle → xyxy bbox（可归一化 0~1）。
-- `src/data/dataset.py`：检测用 `CannibalDataset`（`torch.utils.data.Dataset`）。
-- `src/data/transforms.py`：Resize + 归一化（当前训练与验证一致）。
-- `src/data/build.py`：`build_dataset` / `build_dataloader`，从配置构建。`train.num_workers`、`train.pin_memory` 按 yaml / 看板任务配置生效；**不再**在 Windows 上强制将 `num_workers` 改为 `0`。若多进程 DataLoader 卡死，可将 `train.num_workers` 设为 `0`。
+- `src/data/labelme_parser.py`: LabelMe JSON parsing, rectangle → xyxy bbox (optional 0–1 normalization).
+- `src/data/dataset.py`: `CannibalDataset` (`torch.utils.data.Dataset`).
+- `src/data/transforms.py`: resize + normalization (same for train/val today).
+- `src/data/build.py`: `build_dataset` / `build_dataloader`. `train.num_workers` and `train.pin_memory` follow YAML or dashboard task config; Windows **no longer** forces `num_workers` to `0`. If the DataLoader hangs with multiprocessing, set `train.num_workers` to `0`.
 
-## 第二步：训练（多模型 + 闭环）
+## Step 2: Training (multi-model)
 
-- **模型**：**RetinaNet**、**FCOS**（torchvision）与 **YOLOv8**、**RT-DETR**（ultralytics），统一接口在 `src/models/`（`build_model` + 各 Detector 封装）。
-- **配置**：`configs/models/` 下按模型分别配置：
-  - `retinanet.yaml`、`fcos.yaml`
-  - `yolov8.yaml`（默认 batch 较大）
-  - `rtdetr.yaml`（显存占用通常更大）
-- **训练**（项目根目录）：
+- **Models**: **RetinaNet**, **FCOS** (torchvision) and **YOLOv8**, **RT-DETR** (ultralytics), unified under `src/models/` (`build_model` + detector wrappers).
+- **Configs**: per-model YAML under `configs/models/`:
+  - `retinanet.yaml`, `fcos.yaml`
+  - `yolov8.yaml` (larger default batch)
+  - `rtdetr.yaml` (often higher VRAM)
+- **Train** (repo root):
   ```bash
   python scripts/train.py --config configs/models/retinanet.yaml
-  # 或 fcos / yolov8 / rtdetr
+  # or fcos / yolov8 / rtdetr
   ```
-- **断点续训**：
+- **Resume**:
   ```bash
   python scripts/train.py --config configs/models/retinanet.yaml --resume output/retinanet/last.pth
   ```
-- **输出**：各实验独立目录（如 `output/retinanet/`），含 `best.pth`、`last.pth`；看板任务通常在 `output/projects/<project_id>/runs/<run>/`。
-- **CUDA 报错排查**：若出现 `CUDA error: unknown error`（尤其在 transform / `resize_boxes` 处），先确认标注中无宽高为 0 的 box；可临时 `CUDA_LAUNCH_BLOCKING=1`（Linux/Mac）或 Windows 下 `set CUDA_LAUNCH_BLOCKING=1`。
-- **CUDA 同步**：看板新建/编辑任务可切换「CUDA 同步 (`train.cuda_launch_blocking`)」；子进程会注入 `CVTRAIN_CUDA_LAUNCH_BLOCKING`。命令行直接跑 `train.py` 时由 `run_config.yaml` 或环境变量决定。仍识别已弃用的 `COTTON_CUDA_LAUNCH_BLOCKING`。
+- **Outputs**: per-experiment dirs (e.g. `output/retinanet/`) with `best.pth`, `last.pth`; dashboard tasks usually use `output/projects/<project_id>/runs/<run>/`.
+- **CUDA errors**: for `CUDA error: unknown error` (especially around transforms / `resize_boxes`), check for zero-area boxes. Temporarily use `CUDA_LAUNCH_BLOCKING=1` (Linux/Mac) or on Windows `set CUDA_LAUNCH_BLOCKING=1`.
+- **CUDA sync**: the dashboard can toggle **CUDA sync** (`train.cuda_launch_blocking`); the child process gets `CVTRAIN_CUDA_LAUNCH_BLOCKING`. CLI `train.py` uses `run_config.yaml` or env. The legacy `COTTON_CUDA_LAUNCH_BLOCKING` is still read for compatibility.
 
-### 续训卡死排查（Windows + RT-DETR）
+### Resume / hang diagnostics (Windows + RT-DETR)
 
-若续训时训练突然停止、GPU 利用率骤降且 `train.log` 无异常堆栈，可能为进程卡死。
+If training stops, GPU usage drops, and `train.log` has no traceback, the process may be stuck.
 
-**诊断模式**：新建/续训任务时勾选「诊断模式（卡死定位）」，或启动看板前设置 `CVTRAIN_DEBUG=1`（已弃用名：`COTTON_DEBUG_TRAIN`）。训练时会在 `train.log` 打 `[TRACE]` 日志。卡死后查看**最后一行** `[TRACE]`：
+**Debug mode**: enable **diagnostic mode** when creating or resuming a task, or set `CVTRAIN_DEBUG=1` before starting the dashboard (legacy: `COTTON_DEBUG_TRAIN`). Training prints `[TRACE]` lines to `train.log`; after a hang, check the **last** `[TRACE]` line:
 
-| 最后一行 TRACE | 卡点位置 |
-|----------------|----------|
-| `batch_done N` | DataLoader 取下一批（或 `dataset_getitem` 某样本） |
+| Last TRACE line | Likely stall point |
+|-----------------|-------------------|
+| `batch_done N` | Next DataLoader batch (or a slow `__getitem__`) |
 | `batch_start N` | `images.to(device)` |
-| `batch_gpu N` | 模型前向 |
-| `batch_forward N` | 反向传播 |
-| `batch_backward N` | AMP unscale / 梯度裁剪 / 优化器 step |
-| `batch_unscale N` | `scaler.unscale_` 之后、`clip_grad_norm` 之前 |
-| `batch_clip N` | `clip_grad_norm` 之后、`scaler.step` 之前 |
-| `batch_opt_step N` | `scaler.step` 之后、`scaler.update` 之前 |
-| `batch_scaler_update N` | `scaler.update` 之后 |
-| `dataset_load_raw K` | Mosaic/Mixup 加载第 K 个样本 |
+| `batch_gpu N` | Forward |
+| `batch_forward N` | Backward |
+| `batch_backward N` | AMP unscale / clip / optimizer step |
+| `batch_unscale N` | After `scaler.unscale_`, before `clip_grad_norm` |
+| `batch_clip N` | After clip, before `scaler.step` |
+| `batch_opt_step N` | After `scaler.step`, before `scaler.update` |
+| `batch_scaler_update N` | After `scaler.update` |
+| `dataset_load_raw K` | Mosaic/Mixup loading sample K |
 
-**缓解措施**（按顺序尝试）：
+**Mitigations** (try in order):
 
-1. **CUDA 同步/异步**：任务表单切换「CUDA 同步」或环境变量对照。
-2. **禁用 Mosaic/Mixup**：任务配置「数据增强」中关闭。
-3. **减小 batch_size**。
-4. **查看 train.log** 异常堆栈。
-5. **RT-DETR + AdamW**：Windows 下默认 `foreach=False`；若需旧行为，配置 `train.adam_foreach: true`。
+1. Toggle **CUDA sync** vs async in the task form or env.
+2. Disable **Mosaic/Mixup** in augmentation settings.
+3. Reduce **batch_size**.
+4. Inspect **train.log** for stack traces.
+5. **RT-DETR + AdamW**: on Windows, `foreach=False` is default; set `train.adam_foreach: true` to restore older behavior.
 
-## 第三步：评估与多模型对比
+## Step 3: Evaluation and comparison
 
 ```bash
 python scripts/eval.py --config configs/models/retinanet.yaml --checkpoint output/retinanet/best.pth --split test
 ```
 
-可选可视化（前 N 张）：
+Optional visualization (first N images):
 
 ```bash
 python scripts/eval.py --config configs/models/retinanet.yaml --checkpoint output/retinanet/best.pth --split test --save-viz output/viz --max-viz 20
 ```
 
-多组 config + checkpoint 导出 Markdown 对比表：
+Export a Markdown table for multiple config/checkpoint pairs:
 
 ```bash
 python scripts/export_compare.py --split test --output output/compare.md --pairs "configs/models/retinanet.yaml,output/retinanet/best.pth" "configs/models/fcos.yaml,output/fcos/best.pth"
 ```
 
-- **代码**：`src/evaluation/metrics.py`、`evaluator.py`、`visualize.py`。
+- **Code**: `src/evaluation/metrics.py`, `evaluator.py`, `visualize.py`.
 
-## 训练看板（Web Dashboard）
+## Web dashboard
 
-### 多项目与 GPU 全局调度
+### Multi-project and global GPU scheduling
 
-- **项目**：`GET/POST/PATCH/DELETE /api/projects`；首次启动会在 SQLite 中创建**默认项目**（名称/slug 可能带历史文案），新建项目默认数据目录一般为 `data/projects/<项目ID>/`。
-- **数据集**：`/api/projects/{id}/scan-classes`、`apply-scanned-classes`、`split` 与页面「项目配置」一致（LabelMe 扫类、划分）。
-- **任务**：创建任务需 `project_id`；输出多在 `output/projects/<project_id>/runs/<run>/`。**全局仅一个** `running` 训练，其余 `queued`，按 `queue_order` 与创建时间调度。
-- **GPU 单槽**：`global_gpu_slot` 协调训练 / 评估 / 推理，避免多路并行占 GPU。
-- **场景扩展**：`projects.task_type` 当前仅 **`detection`**；预留见 `src/dashboard/core/scenario_registry.py`。
+- **Projects**: `GET/POST/PATCH/DELETE /api/projects`; first boot seeds a **default project** (name/slug may be legacy). New projects default data under `data/projects/<project_id>/`.
+- **Dataset APIs**: `/api/projects/{id}/scan-classes`, `apply-scanned-classes`, `split`—same flows as **Project settings** in the UI (LabelMe class scan, splits).
+- **Tasks**: require `project_id`; outputs mostly under `output/projects/<project_id>/runs/<run>/`. Only **one** task is `running` globally; others are `queued` by `queue_order` and creation time.
+- **GPU single slot**: `global_gpu_slot` serializes train / eval / inference.
+- **Scenarios**: `projects.task_type` is **`detection`** only for now; see `src/dashboard/core/scenario_registry.py`.
 
-基于 **FastAPI**，前端为 **Vue 3 + Element Plus + ECharts**（CDN，无需 Node）的 SPA，支持：
+**FastAPI** backend; **Vue 3 + Element Plus + ECharts** SPA (CDN, no Node) with:
 
-- **新建训练任务**、**编辑参数 / 继续训练**（含 `train.num_workers`、CUDA 同步、诊断模式等）
-- **训练队列**、拖拽排序、单卡串行执行
-- **实时监控**：Loss、学习率、进度、日志流（WebSocket）
-- **续训**：总 Epochs = checkpoint 已完成轮数 + 额外轮数
-- **测试集评估** tab、训练与评估互斥
-- **Early Stopping**、数据增强开关
-- **预测可视化**、**模型对比**（表格 + Loss + 雷达图等）
-- **主题**：浅色 / 深色 / 跟随系统
-- **看板重启**：恢复任务状态；删除任务可清理输出目录；停止训练会终止进程树（Windows）
-- **GPU 利用率告警**（`TRN_GPU_IDLE`）、**残留训练进程**（`TRN_RESIDUAL_TRAIN`）等：见下文配置表
+- **New training tasks**, **edit params / resume** (`train.num_workers`, CUDA sync, debug mode, …)
+- **Queue**, drag reorder, single-GPU serial execution
+- **Live metrics**: loss, LR, progress, log stream (WebSocket)
+- **Resume**: total epochs = completed epochs in checkpoint + extra epochs you set
+- **Test eval** tab; training and eval are mutually exclusive
+- **Early stopping**, augmentation toggles
+- **Inference visualization**, **model compare** (tables, loss curves, radar charts, …)
+- **Themes**: light / dark / system
+- **Dashboard restart**: reconciles task state; delete task can remove output; stop kills the process tree on Windows
+- **Alerts** such as `TRN_GPU_IDLE`, `TRN_RESIDUAL_TRAIN`—see the table below
 
-### GPU 告警配置与告警码
+### GPU alert configuration and codes
 
-- **数据库**：`output/dashboard/dashboard.sqlite`（`projects`、`tasks`、`alerts`；WAL）。`metrics.jsonl` 仍在各任务输出目录。
-- **默认配置**：`configs/dashboard/alert_config.yaml`
-- **本机覆盖（可选）**：`output/dashboard/alert_config.yaml`（合并覆盖默认）
+- **Database**: `output/dashboard/dashboard.sqlite` (`projects`, `tasks`, `alerts`; WAL). Per-task `metrics.jsonl` stays under each run directory.
+- **Defaults**: `configs/dashboard/alert_config.yaml`
+- **Local overrides (optional)**: `output/dashboard/alert_config.yaml` (merged on top)
 
-| 字段 | 说明 | 默认（见 `configs/dashboard/alert_config.yaml`） |
-|------|------|------|
-| `enabled` | 是否启用后台轮询 | `true` |
-| `poll_interval_sec` | 采样间隔（秒） | `30` |
-| `gpu_util_threshold_pct` | 低于等于该整卡利用率（%）计为「低」 | `8` |
-| `gpu_low_duration_sec` | 连续「低」达到该秒数才触发 | `180` |
-| `cooldown_sec` | 同一任务 + 同一告警码的冷却时间 | `3600` |
-| `max_alert_lines` | 读历史时最多扫描条数；超出删最旧 | `10000` |
-| `residual_train_guard_enabled` | 启动新训练前是否检测残留 `train.py` | `true` |
-| `residual_train_guard_kill` | 检测到残留后是否终止进程树 | `true` |
-| `trn_gpu_idle_pyspy_dump` | `TRN_GPU_IDLE` 后是否对训练 PID 执行 `py-spy dump` | `true` |
-| `pyspy_timeout_sec` | `py-spy` 子进程超时（秒） | `30` |
-| `pyspy_log_max_bytes` | 单条日志最大 UTF-8 字节；超出写入 `pyspy_dumps/` | `100000` |
+| Key | Meaning | Default (see `configs/dashboard/alert_config.yaml`) |
+|-----|---------|-----------------------------------------------------|
+| `enabled` | Enable background polling | `true` |
+| `poll_interval_sec` | Poll interval (s) | `30` |
+| `gpu_util_threshold_pct` | Whole-GPU util ≤ this (%) counts as “low” | `8` |
+| `gpu_low_duration_sec` | Seconds of sustained “low” before firing | `180` |
+| `cooldown_sec` | Cooldown per task + alert code | `3600` |
+| `max_alert_lines` | Max lines scanned for history; oldest trimmed | `10000` |
+| `residual_train_guard_enabled` | Before new train, detect stray `train.py` | `true` |
+| `residual_train_guard_kill` | Kill stray process tree if found | `true` |
+| `trn_gpu_idle_pyspy_dump` | After `TRN_GPU_IDLE`, run `py-spy dump` on train PID | `true` |
+| `pyspy_timeout_sec` | `py-spy` subprocess timeout (s) | `30` |
+| `pyspy_log_max_bytes` | Max UTF-8 bytes per log line; overflow → `pyspy_dumps/` | `100000` |
 
-**告警码**
+**Alert codes**
 
-| 数字码 | slug | 含义 |
-|--------|------|------|
-| `1001` | `TRN_GPU_IDLE` | 训练中整卡 GPU 利用率持续过低；可选 `py-spy dump`（需安装 `py-spy`） |
-| `1002` | `TRN_RESIDUAL_TRAIN` | 启动新训练前发现残留本项目 `train.py`；可配置终止进程树 |
-| （预留）`1010` | `TRN_LOG_STALL` | 训练中 `train.log` 长时间无增长（二期） |
+| Code | slug | Meaning |
+|------|------|---------|
+| `1001` | `TRN_GPU_IDLE` | Training: whole-GPU util stays low; optional `py-spy dump` (install `py-spy`) |
+| `1002` | `TRN_RESIDUAL_TRAIN` | Before new train: stray project `train.py` without owning task; optional kill |
+| (reserved) `1010` | `TRN_LOG_STALL` | `train.log` not growing (future) |
 
-#### 新增内置告警（开发 checklist）
+#### Adding a built-in alert (developer checklist)
 
-1. 在 `src/dashboard/core/alert_registry.py` 的 `AlertCode` 中**追加**枚举值（勿改已有数值）。
-2. 若有旧字符串 `code`，在 `LEGACY_SLUG_TO_ID` 增加映射。
-3. 配置项写入 `configs/dashboard/alert_config.yaml` 与 `_FALLBACK_ALERT_KEYS`。
-4. 实现 `poll_tick` / `before_train_start` / `post_fire` 等（见现有告警实现）。
-5. 在 `alert_definitions.py` 的 `_builtin_alert_definitions()` 列表**末尾**追加 `AlertDefinition`。
-6. 更新本文告警表；如需定制摘要，改 `src/dashboard/static/js/views/AlertsHistory.js`。
+1. Append a new value to `AlertCode` in `src/dashboard/core/alert_registry.py` (never change existing numeric codes).
+2. If legacy string `code` exists, map it in `LEGACY_SLUG_TO_ID`.
+3. Add YAML keys to `configs/dashboard/alert_config.yaml` and `_FALLBACK_ALERT_KEYS`.
+4. Implement `poll_tick` / `before_train_start` / `post_fire` as needed (see existing alerts).
+5. Append an `AlertDefinition` at the end of `_builtin_alert_definitions()` in `alert_definitions.py`.
+6. Update **both** `README.md` and `README_CN.md` alert tables; customize UI summaries in `src/dashboard/static/js/views/AlertsHistory.js` if needed.
 
-**相关模块**：`alert_registry.py`、`alert_definitions.py`、`alert_monitor.py`、`manager.py`、`api/alerts.py`、`residual_train_guard.py`。
+**Related modules**: `alert_registry.py`, `alert_definitions.py`, `alert_monitor.py`, `manager.py`, `api/alerts.py`, `residual_train_guard.py`.
 
-### 启动
+### Run the dashboard
 
 ```bash
-# 示例：使用任意已安装 PyTorch 的虚拟环境
-conda activate cotton   # 或 venv 等
+# Example: any venv/conda with PyTorch installed
+conda activate cotton   # or your venv
 pip install -r requirements.txt
 python scripts/dashboard.py
 ```
 
-默认 **8003**：`http://127.0.0.1:8003`。`--port` / `--host` 可改监听。Ctrl+C 正常退出。
+Default **8003**: `http://127.0.0.1:8003`. Use `--port` / `--host` to change binding. Ctrl+C is a normal shutdown.
 
-### 代码结构（看板）
+### Dashboard code layout
 
-- `src/dashboard/app.py`：FastAPI 入口、静态页、任务恢复
-- `src/dashboard/api/`：任务、项目、指标、WebSocket、推理、评估、告警等
-- `src/dashboard/core/db.py`：SQLite
-- `src/dashboard/core/manager.py`：训练子进程与队列
-- `src/dashboard/core/monitor.py`：指标轮询与推送
-- `src/dashboard/core/dataset_service.py`：扫类与划分
-- `src/dashboard/core/eval_lock.py`、`global_gpu_slot.py`：资源互斥
-- `src/dashboard/static/`：前端 SPA
-- `scripts/dashboard.py`：启动入口
+- `src/dashboard/app.py`: FastAPI app, static index, task reconciliation
+- `src/dashboard/api/`: tasks, projects, metrics, WebSocket, inference, eval, alerts, …
+- `src/dashboard/core/db.py`: SQLite
+- `src/dashboard/core/manager.py`: training subprocess + queue
+- `src/dashboard/core/monitor.py`: metrics tail + push
+- `src/dashboard/core/dataset_service.py`: class scan + splits
+- `src/dashboard/core/eval_lock.py`, `global_gpu_slot.py`: mutual exclusion
+- `src/dashboard/static/`: frontend SPA
+- `scripts/dashboard.py`: entrypoint
 
-## 后续规划
+## Roadmap
 
-- 推理与桌面端展示等可参考 `docs/软件详设方案.md` 等文档（与当前 Web 看板并行演进）。
+- Desktop inference / live display ideas live under `docs/` (e.g. `docs/软件详设方案.md`), alongside the current web dashboard.
