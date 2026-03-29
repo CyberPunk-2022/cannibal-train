@@ -1,5 +1,5 @@
 # 训练看板 — 告警默认参数（随仓库版本管理）
-# 运行时可在 output/dashboard/alert_config.yaml 覆盖同名字段（与 tasks.json 同目录）
+# 运行时可在 output/dashboard/alert_config.yaml 覆盖同名字段（与 dashboard.sqlite 同目录）
 
 # ---- GPU 低利用率告警 TRN_GPU_IDLE ----
 enabled: true

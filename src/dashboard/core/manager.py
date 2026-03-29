@@ -20,9 +20,12 @@ from typing import Any, Callable
 import yaml
 
 from src.training.metrics_logger import MetricsLogger
+from src.utils.train_env import ENV_CUDA_LAUNCH_BLOCKING, ENV_DEBUG_TRAIN
 
 from .db import TaskStore
 from .eval_lock import check_can_start_training
+from .global_gpu_slot import release as gpu_release
+from .global_gpu_slot import try_acquire as gpu_try_acquire
 from .process_util import _is_pid_alive, kill_process_tree
 from .alert_registry import iter_before_train_alerts
 
@@ -30,7 +33,7 @@ logger = logging.getLogger("dashboard.manager")
 
 
 def _cuda_launch_blocking_env_flag(train_cfg: dict[str, Any]) -> str | None:
-    """若任务配置含 train.cuda_launch_blocking，返回应注入子进程的 COTTON_CUDA_LAUNCH_BLOCKING；否则 None。"""
+    """若任务配置含 train.cuda_launch_blocking，返回应注入子进程的 CVTRAIN_CUDA_LAUNCH_BLOCKING；否则 None。"""
     if "cuda_launch_blocking" not in train_cfg:
         return None
     v = train_cfg["cuda_launch_blocking"]
@@ -81,58 +84,74 @@ class TaskManager:
                     project_root=self.root,
                 )
 
-        out_dir = Path(task["output_dir"])
-        out_dir.mkdir(parents=True, exist_ok=True)
+        if not gpu_try_acquire("train"):
+            return None
 
-        cfg = task["config"]
-        cfg.setdefault("output", {})
-        cfg["output"]["dir"] = str(out_dir)
-        cfg["output"]["exp_name"] = "."
+        log_file = None
+        try:
+            out_dir = Path(task["output_dir"])
+            out_dir.mkdir(parents=True, exist_ok=True)
 
-        train_cfg = cfg.get("train", {})
-        epochs = train_cfg.get("epochs", 50)
+            cfg = task["config"]
+            cfg.setdefault("output", {})
+            cfg["output"]["dir"] = str(out_dir)
+            cfg["output"]["exp_name"] = "."
 
-        config_file = out_dir / "run_config.yaml"
-        with open(config_file, "w", encoding="utf-8") as f:
-            yaml.dump(cfg, f, allow_unicode=True)
+            train_cfg = cfg.get("train", {})
+            epochs = train_cfg.get("epochs", 50)
 
-        early_stop = train_cfg.get("early_stop_patience", 0)
+            config_file = out_dir / "run_config.yaml"
+            with open(config_file, "w", encoding="utf-8") as f:
+                yaml.dump(cfg, f, allow_unicode=True)
 
-        cmd = [
-            sys.executable, str(self.root / "scripts" / "train.py"),
-            "--config", str(config_file),
-            "--metrics-log", task["metrics_log"],
-            "--epochs", str(epochs),
-            "--early-stop", str(early_stop),
-        ]
+            early_stop = train_cfg.get("early_stop_patience", 0)
 
-        resume_from = task.get("resume_from")
-        if resume_from:
-            cmd.extend(["--resume", str(resume_from)])
+            cmd = [
+                sys.executable, str(self.root / "scripts" / "train.py"),
+                "--config", str(config_file),
+                "--metrics-log", task["metrics_log"],
+                "--epochs", str(epochs),
+                "--early-stop", str(early_stop),
+            ]
 
-        log_file = open(task["train_log"], "w", encoding="utf-8")
-        env = os.environ.copy()
-        env["PYTHONUNBUFFERED"] = "1"
-        if train_cfg.get("debug_train"):
-            env["COTTON_DEBUG_TRAIN"] = "1"
-        clb = _cuda_launch_blocking_env_flag(train_cfg)
-        if clb is not None:
-            env["COTTON_CUDA_LAUNCH_BLOCKING"] = clb
+            resume_from = task.get("resume_from")
+            if resume_from:
+                cmd.extend(["--resume", str(resume_from)])
 
-        kwargs: dict[str, Any] = dict(
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
-            cwd=str(self.root),
-            env=env,
-        )
-        if sys.platform == "win32":
-            kwargs["creationflags"] = (
-                subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+            log_file = open(task["train_log"], "w", encoding="utf-8")
+            env = os.environ.copy()
+            env["PYTHONUNBUFFERED"] = "1"
+            if train_cfg.get("debug_train"):
+                env[ENV_DEBUG_TRAIN] = "1"
+            clb = _cuda_launch_blocking_env_flag(train_cfg)
+            if clb is not None:
+                env[ENV_CUDA_LAUNCH_BLOCKING] = clb
+
+            kwargs: dict[str, Any] = dict(
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                cwd=str(self.root),
+                env=env,
             )
-        else:
-            kwargs["start_new_session"] = True
+            if sys.platform == "win32":
+                kwargs["creationflags"] = (
+                    subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+                )
+            else:
+                kwargs["start_new_session"] = True
 
-        proc = subprocess.Popen(cmd, **kwargs)
+            proc = subprocess.Popen(cmd, **kwargs)
+        except OSError:
+            if log_file is not None:
+                log_file.close()
+            gpu_release("train")
+            raise
+        except Exception:
+            if log_file is not None:
+                log_file.close()
+            gpu_release("train")
+            raise
+
         self._procs[task_id] = proc
 
         self.store.update_task(
@@ -178,9 +197,12 @@ class TaskManager:
     def _watch_process(self, task_id: str, proc: subprocess.Popen[str],
                        log_file: Any) -> None:
         """后台线程：等待子进程结束，更新任务状态，然后自动拉起队列中下一个任务。"""
-        proc.wait()
-        log_file.close()
-        self._procs.pop(task_id, None)
+        try:
+            proc.wait()
+        finally:
+            log_file.close()
+            self._procs.pop(task_id, None)
+            gpu_release("train")
 
         current = self.store.get_task(task_id)
         if current and current["status"] == "stopped":
@@ -204,8 +226,7 @@ class TaskManager:
         if running:
             return
 
-        queued = [t for t in tasks if t["status"] == "queued"]
-        queued.sort(key=lambda t: (t.get("queue_order", 0), t.get("created_at", "")))
+        queued = self.store.list_queued_tasks_global()
         if not queued:
             logger.info("队列为空，无待执行任务")
             return

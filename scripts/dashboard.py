@@ -37,7 +37,7 @@ def _run_server(server: Server, sockets: list | None = None) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="棉花异纤检测 - 训练看板")
+    parser = argparse.ArgumentParser(description="视觉训练看板（多项目目标检测）")
     parser.add_argument("--host", type=str, default="127.0.0.1", help="监听地址")
     parser.add_argument("--port", type=int, default=8003, help="监听端口")
     parser.add_argument("--reload", action="store_true", help="开发模式自动重载")

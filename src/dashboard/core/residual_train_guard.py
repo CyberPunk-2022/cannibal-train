@@ -175,11 +175,22 @@ def cleanup_residual_train_processes(
         return
 
     alerts_path = store.data_dir / "alerts.jsonl"
+    proj_id = None
+    proj_name = None
+    tmeta = store.get_task(task_id)
+    if tmeta:
+        proj_id = tmeta.get("project_id")
+        if proj_id:
+            pr = store.get_project(str(proj_id))
+            if pr:
+                proj_name = str(pr["name"])
     record = {
         "id": uuid.uuid4().hex[:16],
         "ts": datetime.now(timezone.utc).isoformat(),
         "task_id": task_id,
         "task_name": task_name,
+        "project_id": str(proj_id) if proj_id else None,
+        "project_name": proj_name,
         "pid": pids[0] if len(pids) == 1 else None,
         "detail": {
             "pids": pids,

@@ -1,9 +1,8 @@
 """
-训练 GPU 告警历史：读取 alerts.jsonl，返回配置、可选清空。
+训练 GPU 告警历史：读取 dashboard.sqlite 中 alerts 表，返回配置、可选清空。
 """
 from __future__ import annotations
 
-import json
 import logging
 from pathlib import Path
 from typing import Any
@@ -11,6 +10,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query
 
 from ..core.alert_registry import clear_alerts_jsonl, enrich_record_for_api, load_alert_config
+from ..core.db import alerts_fetch_recent
 
 logger = logging.getLogger("dashboard.alerts")
 
@@ -31,28 +31,12 @@ def _dir() -> Path:
 
 
 def read_alerts_tail(limit: int, max_lines_from_file: int) -> list[dict[str, Any]]:
-    path = _dir() / "alerts.jsonl"
-    if not path.exists():
-        return []
-    try:
-        with open(path, encoding="utf-8") as f:
-            lines = f.readlines()
-    except OSError as e:
-        logger.warning("读取 alerts.jsonl 失败: %s", e)
-        return []
-    tail = lines[-max(1, max_lines_from_file) :]
-    records: list[dict[str, Any]] = []
-    for line in tail:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            records.append(json.loads(line))
-        except json.JSONDecodeError:
-            continue
-    records.reverse()
-    tail = records[: max(1, limit)]
-    return [enrich_record_for_api(r) for r in tail]
+    records = alerts_fetch_recent(
+        _dir(),
+        limit=limit,
+        max_scan=max_lines_from_file,
+    )
+    return [enrich_record_for_api(r) for r in records]
 
 
 @router.get("/")
@@ -72,10 +56,9 @@ def get_alert_config() -> dict[str, Any]:
 
 @router.post("/clear")
 def clear_alerts() -> dict[str, str]:
-    """清空告警文件（本机看板调试用）；与后台写入共用锁。"""
-    path = _dir() / "alerts.jsonl"
+    """清空告警表（本机看板调试用）；与后台写入共用数据库锁。"""
     try:
-        clear_alerts_jsonl(path)
-    except OSError as e:
+        clear_alerts_jsonl(_dir() / "alerts.jsonl")
+    except Exception as e:
         raise HTTPException(500, f"清空失败: {e}") from e
     return {"status": "ok"}

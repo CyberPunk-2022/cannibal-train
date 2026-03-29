@@ -15,18 +15,19 @@ from tqdm import tqdm
 
 from src.models import batch_to_torchvision_targets
 from src.utils import get_logger
+from src.utils.train_env import is_debug_train_env, read_cuda_launch_blocking_str
 
-# 默认同步。看板启动训练时会按任务配置 train.cuda_launch_blocking 注入 COTTON_CUDA_LAUNCH_BLOCKING；
-# 命令行直接跑 train.py 时由脚本在 import torch 前读取同名字段；均未设置时沿用默认「同步」。
-_cotton_cuda_block = os.environ.get("COTTON_CUDA_LAUNCH_BLOCKING", "1").strip().lower()
-if _cotton_cuda_block in ("1", "true", "yes"):
+# 默认同步。看板 / train.py 按 train.cuda_launch_blocking 注入 CVTRAIN_CUDA_LAUNCH_BLOCKING；
+# 未设置时沿用默认「同步」。仍识别已弃用的 COTTON_CUDA_LAUNCH_BLOCKING。
+_cuda_block = read_cuda_launch_blocking_str(default="1")
+if _cuda_block in ("1", "true", "yes"):
     os.environ["CUDA_LAUNCH_BLOCKING"] = "1"
 else:
     os.environ["CUDA_LAUNCH_BLOCKING"] = "0"
 logger = get_logger(__name__)
 
-# 诊断模式：COTTON_DEBUG_TRAIN=1 时在关键步骤打 trace，卡死后看 train.log 最后一行可定位卡点
-_DEBUG_TRAIN = os.environ.get("COTTON_DEBUG_TRAIN", "").lower() in ("1", "true", "yes")
+# 诊断模式：CVTRAIN_DEBUG=1（或已弃用的 COTTON_DEBUG_TRAIN）时在关键步骤打 trace
+_DEBUG_TRAIN = is_debug_train_env()
 
 
 def _trace(msg: str) -> None:

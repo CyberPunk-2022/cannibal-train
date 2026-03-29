@@ -1,12 +1,10 @@
 """
 告警注册表：数字码 + 元数据 + 可选轮询/生命周期钩子 + 可空后处理。
-写入 alerts.jsonl 经 emit_alert，保证 code（int）与 code_slug（str）并存，兼容旧仅字符串记录。
+写入 dashboard.sqlite 的 alerts 表经 emit_alert；列为 record_id/ts/code/code_slug/task 等，detail 为 JSON。
 """
 from __future__ import annotations
 
-import json
 import logging
-import threading
 from dataclasses import dataclass
 from enum import IntEnum
 from pathlib import Path
@@ -14,10 +12,12 @@ from typing import Any, Callable
 
 import yaml
 
+from .db import DASHBOARD_DB_LOCK, alerts_clear, alerts_insert_record
+
 logger = logging.getLogger("dashboard.alert_registry")
 
-# 与 API 清空/读取协调，避免与后台写入交错
-ALERTS_JSONL_LOCK = threading.Lock()
+# 与 TaskStore 共用，供外部如需与告警写入串行化时引用
+ALERTS_JSONL_LOCK = DASHBOARD_DB_LOCK
 
 # 仓库内默认告警配置（主来源，低耦合）
 _BUNDLED_ALERT_CONFIG = (
@@ -133,6 +133,15 @@ def normalize_record_codes(record: dict[str, Any], defn: AlertDefinition) -> dic
     return out
 
 
+def _data_dir_from_alerts_path(path: Path) -> Path:
+    """兼容历史上传入 data_dir / 'alerts.jsonl' 的调用方式。"""
+    if path.name == "alerts.jsonl":
+        return path.parent
+    if path.is_dir():
+        return path
+    return path.parent
+
+
 def emit_alert(
     path: Path,
     record: dict[str, Any],
@@ -141,9 +150,11 @@ def emit_alert(
     cfg: dict[str, Any] | None = None,
     extra_post_ctx: dict[str, Any] | None = None,
 ) -> None:
-    """写入 alerts.jsonl 并执行该告警注册的 post_fire（若有）。"""
+    """写入 SQLite alerts 表并执行该告警注册的 post_fire（若有）。"""
     rec = normalize_record_codes(record, definition)
-    append_alert_jsonl(path, rec)
+    data_dir = _data_dir_from_alerts_path(path)
+    max_keep = int((cfg or {}).get("max_alert_lines", _FALLBACK_ALERT_KEYS["max_alert_lines"]))
+    append_alert_jsonl(data_dir, rec, max_keep=max_keep)
     if definition.post_fire is not None:
         ctx: dict[str, Any] = {}
         if cfg is not None:
@@ -157,7 +168,7 @@ def emit_alert(
 
 
 def enrich_record_for_api(record: dict[str, Any]) -> dict[str, Any]:
-    """为 API 列表补充 display_name、code_display；不修改磁盘上的原始行。"""
+    """为 API 列表补充 display_name、code_display；不修改持久化中的原始 dict。"""
     item = dict(record)
     slug = item.get("code_slug")
     code = item.get("code")
@@ -172,6 +183,12 @@ def enrich_record_for_api(record: dict[str, Any]) -> dict[str, Any]:
         s = item.get("code_slug", "")
         item.setdefault("display_name", "未知告警")
         item["code_display"] = f"{c}" + (f" · {s}" if s else "")
+    pn = item.get("project_name")
+    pid = item.get("project_id")
+    if pn:
+        item.setdefault("project_display", str(pn))
+    elif pid:
+        item.setdefault("project_display", str(pid))
     return item
 
 
@@ -212,15 +229,18 @@ def load_alert_config(data_dir: Path) -> dict[str, Any]:
     return cfg
 
 
-def append_alert_jsonl(path: Path, record: dict[str, Any]) -> None:
-    line = json.dumps(record, ensure_ascii=False) + "\n"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with ALERTS_JSONL_LOCK:
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(line)
+def append_alert_jsonl(
+    path: Path,
+    record: dict[str, Any],
+    *,
+    max_keep: int | None = None,
+) -> None:
+    """path 为 data_dir 或 data_dir/alerts.jsonl（仅用于解析目录）。"""
+    data_dir = _data_dir_from_alerts_path(path)
+    keep = int(max_keep if max_keep is not None else _FALLBACK_ALERT_KEYS["max_alert_lines"])
+    alerts_insert_record(data_dir, record, max_keep=keep)
 
 
 def clear_alerts_jsonl(path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with ALERTS_JSONL_LOCK:
-        path.write_text("", encoding="utf-8")
+    data_dir = _data_dir_from_alerts_path(path)
+    alerts_clear(data_dir)

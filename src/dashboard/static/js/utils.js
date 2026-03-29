@@ -2,6 +2,9 @@
  * 前端共享工具：API 封装、状态映射、格式化、消息提示。
  */
 
+/** localStorage：新建任务默认项目 */
+const CURRENT_PROJECT_KEY = 'cv_current_project_id'
+
 /** 轮询间隔（毫秒） */
 const POLL_INTERVAL_TASKS = 3000
 const POLL_INTERVAL_EVAL = 1500

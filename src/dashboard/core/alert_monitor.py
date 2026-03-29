@@ -1,5 +1,5 @@
 """
-训练中 GPU 利用率过低告警：异步轮询 nvidia-smi，经注册表写入 alerts.jsonl 并执行后处理。
+训练中 GPU 利用率过低告警：异步轮询 nvidia-smi，经注册表写入 SQLite alerts 表并执行后处理。
 与 MetricsMonitor 并列，由 app lifespan 启停。
 """
 from __future__ import annotations
@@ -34,7 +34,7 @@ CODE_TRN_GPU_IDLE = "TRN_GPU_IDLE"
 
 @dataclass
 class AlertMonitor:
-    """对 running 训练任务轮询 GPU；连续低于阈值达到时长则写 alerts.jsonl。"""
+    """对 running 训练任务轮询 GPU；连续低于阈值达到时长则写入告警表。"""
 
     data_dir: Path
     store: TaskStore
@@ -48,6 +48,7 @@ class AlertMonitor:
     def __post_init__(self) -> None:
         if not self.config:
             self.config = load_alert_config(self.data_dir)
+        # 历史兼容：emit_alert 仍接受 data_dir / "alerts.jsonl" 以解析 data_dir
         self.alerts_path = self.data_dir / "alerts.jsonl"
 
     def reload_config(self) -> None:
@@ -278,11 +279,19 @@ def poll_trn_gpu_idle_alerts(monitor: AlertMonitor) -> None:
         key = (tid, aid)
         if key in monitor._last_fired and (now - monitor._last_fired[key]) < cooldown:
             continue
+        proj_id = task.get("project_id")
+        proj_name = ""
+        if proj_id:
+            pr = monitor.store.get_project(str(proj_id))
+            if pr:
+                proj_name = str(pr["name"])
         record = {
             "id": uuid.uuid4().hex[:16],
             "ts": datetime.now(timezone.utc).isoformat(),
             "task_id": tid,
             "task_name": task.get("name", ""),
+            "project_id": str(proj_id) if proj_id else None,
+            "project_name": proj_name or None,
             "pid": int(task["pid"]),
             "detail": {
                 "gpu_util": util,

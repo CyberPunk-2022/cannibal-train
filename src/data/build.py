@@ -9,7 +9,7 @@ from typing import Any
 import torch
 from torch.utils.data import DataLoader
 
-from .dataset import CottonDataset
+from .dataset import CannibalDataset
 from .transforms import get_train_transforms, get_eval_transforms
 from .augmentation import DetectionAugment, AugmentPipeline, DEFAULT_STRATEGIES, _parse_strategies
 
@@ -47,8 +47,8 @@ def build_dataset(
     *,
     is_train: bool = True,
     image_size: tuple[int, int] = (640, 640),
-) -> CottonDataset:
-    """根据数据配置构建 CottonDataset。"""
+) -> CannibalDataset:
+    """根据数据配置构建 CannibalDataset。"""
     data_root = Path(cfg.get("data_root", "data")).resolve()
     split_dir = data_root / cfg.get("splits_dir", "splits")
     class_names = list(cfg.get("class_names", ["棉秆"]))
@@ -60,7 +60,7 @@ def build_dataset(
     augment_cfg = cfg.get("train", {}).get("augment", True) if is_train else False
     augment = _build_augment(augment_cfg, image_size)
 
-    return CottonDataset(
+    return CannibalDataset(
         data_root=data_root,
         split=split,
         class_names=class_names,

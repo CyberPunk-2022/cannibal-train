@@ -10,6 +10,7 @@ const TaskDetail = {
           <el-icon><ArrowLeft /></el-icon>
         </el-button>
         <h2 style="font-size:20px;font-weight:600;">{{ task.name || '加载中...' }}</h2>
+        <span v-if="task.project_id" style="font-size:12px;color:#909399;margin-left:8px;">项目 {{ projectDisplay }}</span>
         <el-tag :type="statusType(task.status)" v-if="task.status">{{ statusText(task.status) }}</el-tag>
         <div style="flex:1"></div>
         <el-button v-if="task.status==='pending' || task.status==='queued'" type="primary" @click="openEdit">编辑参数</el-button>
@@ -17,7 +18,7 @@ const TaskDetail = {
         <el-button v-if="task.status==='queued'" type="info" @click="cancelQueue">取消排队</el-button>
         <el-button v-if="task.status==='running'" type="warning" @click="stopTask">停止训练</el-button>
         <el-button
-          v-if="(task.status==='completed' || task.status==='stopped')"
+          v-if="(task.status==='completed' || task.status==='stopped' || task.status==='failed')"
           type="primary"
           plain
           @click="resumeTask"
@@ -381,9 +382,16 @@ const TaskDetail = {
       evalEvaluatedAt: null,
       evalLogLines: [],
       evalPollTimer: null,
+      projects: [],
     }
   },
   computed: {
+    projectDisplay() {
+      const pid = this.task.project_id
+      if (!pid) return ''
+      const p = this.projects.find(x => x.id === pid)
+      return p ? p.name + ' (' + pid + ')' : pid
+    },
     cfg() { return this.task.config || {} },
     progressPct() {
       if (!this.task.total_epochs) return 0
@@ -448,6 +456,10 @@ const TaskDetail = {
       try {
         const resp = await fetch('/api/tasks/' + id)
         if (resp.ok) this.task = await resp.json()
+        if (!this.projects.length) {
+          const pr = await fetch('/api/projects')
+          if (pr.ok) this.projects = await pr.json()
+        }
       } catch (e) {}
     },
     async loadMetrics(id) {

@@ -7,6 +7,9 @@ const ModelCompare = {
     <div>
       <h2 style="font-size:20px;font-weight:600;margin-bottom:20px;">模型对比</h2>
 
+      <p v-if="projectState.currentProjectId" style="font-size:13px;color:#909399;margin-bottom:12px;">
+        当前项目下的已完成任务；切换左侧项目可对比其他项目。
+      </p>
       <el-card shadow="never" style="margin-bottom:20px;">
         <el-select v-model="selected" multiple placeholder="选择要对比的任务" style="width:100%;" filterable>
           <el-option v-for="t in completedTasks" :key="t.id" :label="t.name" :value="t.id" />
@@ -59,11 +62,15 @@ const ModelCompare = {
         </el-card>
       </div>
 
-      <div v-else-if="!loading" class="empty-state">
-        <el-empty description="请选择已完成的任务进行对比" />
+      <div v-else-if="!loading && !projectState.currentProjectId" class="empty-state">
+        <el-empty description="请先在左侧选择一个项目" />
+      </div>
+      <div v-else-if="!loading && !completedTasks.length" class="empty-state">
+        <el-empty description="当前项目下暂无已完成的任务" />
       </div>
     </div>
   `,
+  inject: ['projectState'],
   data() {
     return {
       tasks: [],
@@ -102,16 +109,35 @@ const ModelCompare = {
       })
     },
   },
-  async created() {
-    try {
-      const resp = await fetch('/api/tasks')
-      this.tasks = await resp.json()
-    } catch (e) {}
+  created() {
+    this.loadTasks()
+    this.$watch(
+      () => this.projectState.currentProjectId,
+      () => {
+        this.selected = []
+        this.compareData = []
+        this.metricsMap = {}
+        this.loadTasks()
+      }
+    )
   },
   beforeUnmount() {
     if (this.radarChart) this.radarChart.dispose()
   },
   methods: {
+    async loadTasks() {
+      const pid = this.projectState.currentProjectId
+      if (!pid) {
+        this.tasks = []
+        return
+      }
+      try {
+        const resp = await fetch('/api/tasks?project_id=' + encodeURIComponent(pid))
+        this.tasks = resp.ok ? await resp.json() : []
+      } catch (e) {
+        this.tasks = []
+      }
+    },
     async loadComparison() {
       this.loading = true
       this.compareData = []

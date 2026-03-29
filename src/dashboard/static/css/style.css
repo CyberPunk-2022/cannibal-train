@@ -36,6 +36,74 @@ body {
   flex-direction: column;
 }
 
+/* 顶栏下：左侧项目栏 + 主内容 */
+.app-body {
+  flex: 1;
+  display: flex;
+  flex-direction: row;
+  min-height: 0;
+  align-items: stretch;
+}
+
+.project-aside {
+  flex-shrink: 0;
+  background: var(--bg-card);
+  border-right: 1px solid var(--border-light);
+  display: flex;
+  flex-direction: column;
+  box-shadow: var(--shadow-card);
+}
+.project-aside-head {
+  padding: 14px 16px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+.project-aside-scroll {
+  flex: 1;
+  min-height: 0;
+}
+.project-aside-scroll .el-scrollbar__wrap {
+  overflow-x: hidden;
+}
+.project-aside-item {
+  padding: 10px 14px;
+  margin: 0 8px 4px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.15s;
+  border: 1px solid transparent;
+}
+.project-aside-item:hover {
+  background: var(--el-fill-color-light);
+}
+.project-aside-item.is-active {
+  background: var(--el-color-primary-light-9);
+  border-color: var(--el-color-primary-light-5);
+}
+.project-aside-name {
+  display: block;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.35;
+}
+.project-aside-empty {
+  padding: 16px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.project-aside-foot {
+  padding: 10px 12px 14px;
+  border-top: 1px solid var(--border-light);
+}
+
 /* ---- 顶栏 ---- */
 .app-header {
   background: var(--bg-header);
@@ -75,6 +143,8 @@ body {
   width: 100%;
   min-height: 200px;
   flex: 1;
+  min-width: 0;
+  overflow: auto;
 }
 
 /* ---- 任务卡片 ---- */
@@ -448,6 +518,191 @@ html.dark .alerts-empty-icon {
   flex-wrap: wrap;
   gap: 10px;
   justify-content: center;
+}
+
+.queue-project-tag {
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin-right: 6px;
+  max-width: 100px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- 项目配置页 ---- */
+.project-config-page {
+  max-width: 880px;
+  margin: 0 auto;
+}
+.project-config-toolbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 24px;
+  flex-wrap: wrap;
+}
+.project-config-toolbar-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.project-config-title {
+  font-size: 20px;
+  font-weight: 600;
+  margin: 0;
+  color: var(--text-primary);
+}
+.project-config-sub {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin: 4px 0 0;
+  line-height: 1.5;
+}
+.project-config-empty {
+  padding: 48px 16px;
+}
+.project-config-body {
+  min-height: 200px;
+}
+.project-config-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.project-config-hero {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 20px 20px 18px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, var(--el-color-primary-light-9) 0%, var(--bg-card) 55%);
+  border: 1px solid var(--border-light);
+  box-shadow: var(--shadow-card);
+}
+html.dark .project-config-hero {
+  background: linear-gradient(135deg, rgba(64, 158, 255, 0.12) 0%, var(--bg-card) 55%);
+}
+.project-config-hero-icon {
+  font-size: 28px;
+  line-height: 1;
+  color: var(--el-color-primary);
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+.project-config-hero-text {
+  flex: 1;
+  min-width: 0;
+}
+.project-config-hero-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.project-config-hero-name {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.project-config-hero-id {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-top: 8px;
+  font-family: ui-monospace, monospace;
+  word-break: break-all;
+}
+.project-config-card .el-card__header {
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border-light);
+}
+.project-config-card .el-card__body {
+  padding: 18px;
+}
+.project-config-card-title {
+  font-weight: 600;
+  font-size: 15px;
+  color: var(--text-primary);
+}
+.project-config-card-hint {
+  display: block;
+  font-size: 12px;
+  font-weight: normal;
+  color: var(--text-secondary);
+  margin-top: 4px;
+}
+.project-config-desc {
+  font-size: 13px;
+}
+.project-config-code {
+  font-size: 12px;
+  word-break: break-all;
+}
+.project-config-muted {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.project-config-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.project-config-drop {
+  margin-top: 0;
+}
+.project-config-drop-icon {
+  font-size: 28px;
+  color: var(--el-color-primary);
+  margin-bottom: 8px;
+  opacity: 0.75;
+}
+.project-config-drop-text {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.project-config-tip {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-top: 12px;
+  line-height: 1.6;
+}
+.project-config-tip code {
+  font-size: 11px;
+}
+.project-config-scan-result,
+.project-config-split-result {
+  margin-top: 12px;
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-primary);
+  background: var(--el-fill-color-lighter);
+  border-radius: 8px;
+  border: 1px solid var(--border-light);
+}
+.project-config-hidden-input {
+  display: none;
+}
+
+.dataset-drop-zone {
+  margin-top: 12px;
+  padding: 20px 16px;
+  border: 1px dashed var(--el-border-color);
+  border-radius: 8px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-secondary);
+  background: var(--el-fill-color-lighter);
+  transition: border-color 0.2s, background 0.2s;
+}
+.dataset-drop-zone--active {
+  border-color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
 }
 
 /* ---- 响应式 ---- */

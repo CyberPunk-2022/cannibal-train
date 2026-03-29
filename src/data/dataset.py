@@ -1,10 +1,9 @@
 """
-Cotton 异纤检测数据集：按划分列表加载，返回 image + targets（boxes, labels）。
+目标检测数据集（LabelMe 划分列表）：按 split 加载，返回 image + targets（boxes, labels）。
 """
 from __future__ import annotations
 
 import logging
-import os
 import sys
 import time
 from pathlib import Path
@@ -15,10 +14,12 @@ import torch
 from torch.utils.data import Dataset
 from PIL import Image
 
+from src.utils.train_env import is_debug_train_env
+
 from .labelme_parser import load_labelme
 
 logger = logging.getLogger(__name__)
-_DEBUG_TRAIN = os.environ.get("COTTON_DEBUG_TRAIN", "").lower() in ("1", "true", "yes")
+_DEBUG_TRAIN = is_debug_train_env()
 
 
 def _trace(msg: str) -> None:
@@ -27,7 +28,7 @@ def _trace(msg: str) -> None:
         print(f"[TRACE] {ts} {msg}", file=sys.stderr, flush=True)
 
 
-class CottonDataset(Dataset[dict[str, Any]]):
+class CannibalDataset(Dataset[dict[str, Any]]):
     """
     根据划分列表加载样本；__getitem__ 返回 image (C,H,W) 与 targets（boxes, labels）。
     boxes 为归一化 [0,1] 的 (N,4) xyxy；labels 为 (N,) long。

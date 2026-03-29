@@ -16,3 +16,6 @@ weights/*.pt
 *.pt
 *.pyc
 nul
+/data/projects/*
+!/data/projects/.gitkeep
+**/dashboard.sqlite*

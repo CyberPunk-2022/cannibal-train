@@ -19,7 +19,11 @@ import yaml
 from fastapi import APIRouter, Body, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from ..core.dataset_service import build_data_config_dict
 from ..core.eval_lock import check_can_start_eval, set_eval_in_progress
+from ..core.global_gpu_slot import release as gpu_release
+from ..core.global_gpu_slot import try_acquire as gpu_try_acquire
+from ..core.scenario_registry import assert_detection
 from src.evaluation import evaluate_checkpoint
 from src.utils import merge_config
 
@@ -40,6 +44,7 @@ def init(store: Any, manager: Any) -> None:
 
 
 class TaskCreateRequest(BaseModel):
+    project_id: str
     name: str
     model_config_path: str = "configs/models/retinanet.yaml"
     overrides: dict[str, Any] = {}
@@ -52,8 +57,8 @@ class ResumeRequest(BaseModel):
 
 
 @router.get("")
-def list_tasks() -> list[dict[str, Any]]:
-    return _store.list_tasks()
+def list_tasks(project_id: str | None = Query(None, description="仅列出该项目的任务")) -> list[dict[str, Any]]:
+    return _store.list_tasks(project_id=project_id)
 
 
 @router.get("/{task_id}")
@@ -74,8 +79,8 @@ def start_eval(
     task = _store.get_task(task_id)
     if task is None:
         raise HTTPException(404, "任务不存在")
-    if task["status"] not in ("completed", "stopped"):
-        raise HTTPException(400, "仅支持对已完成或已停止的任务进行评估")
+    if task["status"] not in ("completed", "stopped", "failed"):
+        raise HTTPException(400, "仅支持对已完成、已停止或失败的任务进行评估")
     if split not in ("test", "val"):
         raise HTTPException(400, "split 仅支持 test 或 val")
 
@@ -89,8 +94,6 @@ def start_eval(
             "evaluated_at": cached.get("evaluated_at"),
         }
 
-    check_can_start_eval(_store)
-
     out_dir = Path(task["output_dir"])
     ckpt = out_dir / "best.pth"
     if not ckpt.exists():
@@ -98,10 +101,17 @@ def start_eval(
     if not ckpt.exists():
         raise HTTPException(404, "尚无可用的 checkpoint（best.pth / last.pth）")
 
+    check_can_start_eval(_store)
+
     with _eval_jobs_lock:
         if task_id in _eval_jobs and _eval_jobs[task_id].get("running"):
             raise HTTPException(409, "该任务已有评估在进行中")
-        log_path = out_dir / f"eval_{split}.log"
+
+    if not gpu_try_acquire("eval"):
+        raise HTTPException(409, "GPU 正被占用，请稍后再试")
+
+    log_path = out_dir / f"eval_{split}.log"
+    with _eval_jobs_lock:
         _eval_jobs[task_id] = {
             "split": split,
             "log_path": str(log_path),
@@ -147,6 +157,7 @@ def start_eval(
                     _eval_jobs[task_id]["metrics"] = None
         finally:
             set_eval_in_progress(False)
+            gpu_release("eval")
             _manager._start_next_queued()
             with _eval_jobs_lock:
                 if task_id in _eval_jobs:
@@ -192,8 +203,8 @@ def get_eval(
     task = _store.get_task(task_id)
     if task is None:
         raise HTTPException(404, "任务不存在")
-    if task["status"] not in ("completed", "stopped"):
-        raise HTTPException(400, "仅支持对已完成或已停止的任务进行评估")
+    if task["status"] not in ("completed", "stopped", "failed"):
+        raise HTTPException(400, "仅支持对已完成、已停止或失败的任务进行评估")
 
     if split not in ("test", "val"):
         raise HTTPException(400, "split 仅支持 test 或 val")
@@ -208,8 +219,6 @@ def get_eval(
             "evaluated_at": cached.get("evaluated_at"),
         }
 
-    check_can_start_eval(_store)
-
     out_dir = Path(task["output_dir"])
     ckpt = out_dir / "best.pth"
     if not ckpt.exists():
@@ -217,7 +226,12 @@ def get_eval(
     if not ckpt.exists():
         raise HTTPException(404, "尚无可用的 checkpoint（best.pth / last.pth）")
 
+    check_can_start_eval(_store)
+    if not gpu_try_acquire("eval"):
+        raise HTTPException(409, "GPU 正被占用，请稍后再试")
+
     set_eval_in_progress(True)
+    metrics: dict[str, Any] | None = None
     try:
         config = task["config"]
         score_thr = config.get("eval", {}).get("score_threshold", 0.5)
@@ -230,7 +244,11 @@ def get_eval(
         raise HTTPException(500, f"评估失败: {e}") from e
     finally:
         set_eval_in_progress(False)
+        gpu_release("eval")
         _manager._start_next_queued()
+
+    if metrics is None:
+        raise HTTPException(500, "评估无结果")
 
     # 转为 JSON 可序列化（per_class 中 AP 键为 float，需转 str）
     metrics_serializable = _serialize_metrics(metrics)
@@ -269,33 +287,42 @@ def _serialize_metrics(m: dict[str, Any]) -> dict[str, Any]:
     return json.loads(json.dumps(m, default=_default))
 
 
-@router.post("")
-def create_task(req: TaskCreateRequest) -> dict[str, Any]:
+def _build_training_config(
+    project_id: str,
+    model_config_path: str,
+    overrides: dict[str, Any] | None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
     root = _manager.root
-    cfg_path = root / req.model_config_path
+    proj = _store.get_project(project_id)
+    if proj is None:
+        raise HTTPException(404, "项目不存在")
+    assert_detection(str(proj.get("task_type") or "detection"))
+    cfg_path = root / model_config_path
     if not cfg_path.exists():
-        raise HTTPException(400, f"配置文件不存在: {req.model_config_path}")
+        raise HTTPException(400, f"配置文件不存在: {model_config_path}")
     with open(cfg_path, encoding="utf-8") as f:
         model_cfg = yaml.safe_load(f)
-
-    data_config_path = model_cfg.get("data_config", "configs/data/default.yaml")
-    data_path = root / data_config_path
-    if data_path.exists():
-        with open(data_path, encoding="utf-8") as f:
-            data_cfg = yaml.safe_load(f)
-    else:
-        data_cfg = {}
-
+    data_cfg = build_data_config_dict(proj, root)
     config = merge_config(model_cfg, data_cfg)
+    if overrides:
+        _deep_update(config, overrides)
+    return config, proj
 
-    if req.overrides:
-        _deep_update(config, req.overrides)
 
+@router.post("")
+def create_task(req: TaskCreateRequest) -> dict[str, Any]:
+    config, _proj = _build_training_config(
+        req.project_id, req.model_config_path, req.overrides
+    )
+    root = _manager.root
     task_id_prefix = req.name.replace(" ", "_")[:20]
     short_id = uuid.uuid4().hex[:8]
-    output_dir = str(root / "output" / "dashboard" / f"{task_id_prefix}_{short_id}")
+    output_dir = str(
+        root / "output" / "projects" / req.project_id / "runs" / f"{task_id_prefix}_{short_id}"
+    )
 
     task = _store.create_task(
+        project_id=req.project_id,
         name=req.name,
         config=config,
         model_config_path=req.model_config_path,
@@ -342,7 +369,12 @@ def resume_task(task_id: str, req: ResumeRequest = Body(default=ResumeRequest())
     new_name = f"{base_name} - 续训"
     task_id_prefix = new_name.replace(" ", "_")[:20]
     short_id = uuid.uuid4().hex[:8]
-    new_output_dir = str(root / "output" / "dashboard" / f"{task_id_prefix}_{short_id}")
+    pid = task.get("project_id")
+    if not pid:
+        raise HTTPException(400, "任务缺少 project_id，无法续训")
+    new_output_dir = str(
+        root / "output" / "projects" / pid / "runs" / f"{task_id_prefix}_{short_id}"
+    )
 
     config = copy.deepcopy(task["config"])
     overrides = copy.deepcopy(req.overrides) if req.overrides else {}
@@ -357,6 +389,7 @@ def resume_task(task_id: str, req: ResumeRequest = Body(default=ResumeRequest())
     config.setdefault("train", {})["epochs"] = completed_epochs + extra
 
     new_task = _store.create_task(
+        project_id=str(pid),
         name=new_name,
         config=config,
         model_config_path=task["model_config_path"],

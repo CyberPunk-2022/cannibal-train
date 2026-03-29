@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
-  <title>棉花异纤检测 - 训练看板</title>
+  <title>视觉训练看板</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/element-plus/dist/index.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/element-plus/theme-chalk/dark/css-vars.css" />
   <link rel="stylesheet" href="/static/css/style.css" />
@@ -16,12 +16,13 @@
         <el-header class="app-header">
           <div class="header-left">
             <h1 class="app-title" @click="$router.push('/')">
-              <span class="title-icon">◉</span> 棉花异纤检测 · 训练看板
+              <span class="title-icon">◉</span> 视觉训练看板
             </h1>
           </div>
           <div class="header-nav">
             <el-menu mode="horizontal" :default-active="activeRoute" router :ellipsis="false">
               <el-menu-item index="/">任务列表</el-menu-item>
+              <el-menu-item index="/projects">项目配置</el-menu-item>
               <el-menu-item index="/create">新建任务</el-menu-item>
               <el-menu-item index="/compare">模型对比</el-menu-item>
               <el-menu-item index="/alerts">告警历史</el-menu-item>
@@ -48,9 +49,29 @@
             </el-dropdown>
           </div>
         </el-header>
-        <el-main class="app-main">
-          <router-view></router-view>
-        </el-main>
+        <el-container class="app-body">
+          <el-aside width="228px" class="project-aside">
+            <div class="project-aside-head">项目</div>
+            <el-scrollbar class="project-aside-scroll">
+              <div
+                v-for="p in projectState.projects"
+                :key="p.id"
+                class="project-aside-item"
+                :class="{ 'is-active': p.id === projectState.currentProjectId }"
+                @click="setCurrentProject(p.id)"
+              >
+                <span class="project-aside-name" :title="p.name">{{ p.name }}</span>
+              </div>
+              <div v-if="!projectState.projects.length" class="project-aside-empty">暂无项目，点击底部新建</div>
+            </el-scrollbar>
+            <div class="project-aside-foot">
+              <el-button text type="primary" size="small" @click="$router.push({ path: '/projects', query: { action: 'new' } })">+ 新建项目</el-button>
+            </div>
+          </el-aside>
+          <el-main class="app-main">
+            <router-view></router-view>
+          </el-main>
+        </el-container>
       </el-container>
     </el-config-provider>
   </div>
@@ -67,6 +88,7 @@
   <script src="/static/js/components/MetricsChart.js"></script>
   <script src="/static/js/components/LogViewer.js"></script>
   <script src="/static/js/components/ConfigForm.js"></script>
+  <script src="/static/js/views/ProjectSettings.js"></script>
   <script src="/static/js/views/TaskList.js"></script>
   <script src="/static/js/views/TaskCreate.js"></script>
   <script src="/static/js/views/TaskDetail.js"></script>

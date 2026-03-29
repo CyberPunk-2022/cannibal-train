@@ -29,6 +29,9 @@ const AlertsHistory = {
               <span :title="row.display_name || ''">{{ row.code_display || row.code }}</span>
             </template>
           </el-table-column>
+          <el-table-column label="项目" width="120" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.project_display || row.project_name || row.project_id || '-' }}</template>
+          </el-table-column>
           <el-table-column prop="task_name" label="任务名" min-width="120" show-overflow-tooltip />
           <el-table-column label="任务 ID" width="200">
             <template #default="{ row }">
@@ -191,7 +194,7 @@ const AlertsHistory = {
     async confirmClear() {
       try {
         await ElementPlus.ElMessageBox.confirm(
-          '将清空 output/dashboard/alerts.jsonl，确定？',
+          '将清空看板中的告警历史（SQLite），确定？',
           '清空告警',
           { type: 'warning' },
         )

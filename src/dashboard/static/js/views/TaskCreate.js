@@ -13,6 +13,13 @@ const TaskCreate = {
       </div>
       <div class="create-layout">
         <el-card shadow="never">
+          <el-form label-width="100px" style="margin-bottom:16px;">
+            <el-form-item label="所属项目" required>
+              <el-select v-model="projectId" placeholder="选择项目" style="width:100%;" filterable @change="onProjectChange">
+                <el-option v-for="p in projects" :key="p.id" :label="p.name" :value="p.id" />
+              </el-select>
+            </el-form-item>
+          </el-form>
           <config-form v-model="formData" />
           <el-button type="primary" style="width:100%;margin-top:16px;" @click="submit" :loading="submitting">
             创建并启动
@@ -29,8 +36,39 @@ const TaskCreate = {
       </div>
     </div>
   `,
+  inject: ['projectState', 'setCurrentProject'],
   data() {
-    return { formData: {}, submitting: false }
+    return {
+      formData: {},
+      submitting: false,
+      projects: [],
+      projectId: typeof localStorage !== 'undefined' ? (localStorage.getItem(CURRENT_PROJECT_KEY) || '') : '',
+    }
+  },
+  async mounted() {
+    try {
+      const r = await fetch('/api/projects')
+      if (r.ok) {
+        this.projects = await r.json()
+        const cur = this.projectState.currentProjectId
+        if (cur && this.projects.some((p) => p.id === cur)) {
+          this.projectId = cur
+        } else if (!this.projectId && this.projects.length) {
+          this.projectId = this.projects[0].id
+        }
+        if (this.projectId && !this.projects.some((p) => p.id === this.projectId) && this.projects.length) {
+          this.projectId = this.projects[0].id
+        }
+      }
+    } catch (e) {
+      console.error(e)
+    }
+    this.$watch(
+      () => this.projectState.currentProjectId,
+      (v) => {
+        if (v && this.projects.some((p) => p.id === v)) this.projectId = v
+      }
+    )
   },
   computed: {
     yamlPreview() {
@@ -69,6 +107,9 @@ const TaskCreate = {
     }
   },
   methods: {
+    onProjectChange() {
+      if (this.projectId) this.setCurrentProject(this.projectId)
+    },
     async submit() {
       const task = await this.createTask()
       if (task) {
@@ -98,10 +139,15 @@ const TaskCreate = {
       }
     },
     async createTask() {
+      if (!this.projectId) {
+        msg.warning('请选择项目')
+        return null
+      }
       this.submitting = true
       const f = this.formData
       try {
         const body = {
+          project_id: this.projectId,
           name: f.name || '训练任务',
           model_config_path: f.model_config || 'configs/models/retinanet.yaml',
           overrides: {

@@ -15,6 +15,8 @@ import yaml
 from fastapi import APIRouter, HTTPException, Query
 
 from src.dashboard.core.eval_lock import check_can_start_eval, set_eval_in_progress
+from src.dashboard.core.global_gpu_slot import release as gpu_release
+from src.dashboard.core.global_gpu_slot import try_acquire as gpu_try_acquire
 from src.evaluation import evaluate_checkpoint
 from src.utils import merge_config
 
@@ -46,6 +48,8 @@ def get_predictions(task_id: str, max_images: int = Query(8, ge=1, le=50)) -> di
         raise HTTPException(404, "尚无可用的 checkpoint")
 
     check_can_start_eval(_store)
+    if not gpu_try_acquire("inference"):
+        raise HTTPException(409, "GPU 正被占用，请稍后再试")
 
     set_eval_in_progress(True)
     try:
@@ -102,6 +106,7 @@ def get_predictions(task_id: str, max_images: int = Query(8, ge=1, le=50)) -> di
         raise HTTPException(500, f"推理失败: {e}")
     finally:
         set_eval_in_progress(False)
+        gpu_release("inference")
         if _manager:
             _manager._start_next_queued()
 

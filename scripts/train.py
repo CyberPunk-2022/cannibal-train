@@ -16,6 +16,8 @@ ROOT = common.setup_path()
 
 import yaml
 
+from src.utils.train_env import ENV_CUDA_LAUNCH_BLOCKING
+
 
 def _bootstrap_cuda_launch_blocking_from_config() -> None:
     """在 import torch 之前根据 --config 中 train.cuda_launch_blocking 设置环境变量（与看板注入二选一即可）。"""
@@ -40,7 +42,7 @@ def _bootstrap_cuda_launch_blocking_from_config() -> None:
         on = v.strip().lower() in ("1", "true", "yes")
     else:
         on = bool(v)
-    os.environ["COTTON_CUDA_LAUNCH_BLOCKING"] = "1" if on else "0"
+    os.environ[ENV_CUDA_LAUNCH_BLOCKING] = "1" if on else "0"
 
 
 _bootstrap_cuda_launch_blocking_from_config()

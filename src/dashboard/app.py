@@ -44,7 +44,7 @@ def create_app(project_root: str | Path, data_dir: str | Path | None = None) -> 
     register_builtin_alerts()
 
     data_path = Path(data_dir)
-    store = TaskStore(data_path)
+    store = TaskStore(data_path, project_root=root)
     manager = TaskManager(store, root)
     monitor = MetricsMonitor(poll_interval=1.5)
     monitor.set_store(store)
@@ -82,13 +82,17 @@ def create_app(project_root: str | Path, data_dir: str | Path | None = None) -> 
         await monitor.stop()
         manager.cleanup()
 
-    app = FastAPI(title="棉花异纤检测 - 训练看板", lifespan=lifespan)
+    app = FastAPI(title="视觉训练看板", lifespan=lifespan)
+
+    from .api import projects as projects_api
 
     tasks_api.init(store, manager)
+    projects_api.init(store)
     metrics_api.init(store)
     inference_api.init(store, root, manager)
     alerts_api.init(data_path)
 
+    app.include_router(projects_api.router)
     app.include_router(tasks_api.router)
     app.include_router(metrics_api.router)
     app.include_router(ws_api.router)

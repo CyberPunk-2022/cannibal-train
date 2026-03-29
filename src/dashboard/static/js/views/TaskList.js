@@ -5,15 +5,23 @@ const TaskList = {
   components: {},
   template: `
     <div>
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;">
-        <h2 style="font-size:20px;font-weight:600;">训练任务</h2>
-        <el-button type="primary" @click="$router.push('/create')">
-          <el-icon style="margin-right:4px;"><Plus /></el-icon> 新建任务
-        </el-button>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;flex-wrap:wrap;gap:12px;">
+        <div>
+          <h2 style="font-size:20px;font-weight:600;">训练任务</h2>
+          <p v-if="projectState.currentProjectId" style="font-size:13px;color:#909399;margin-top:4px;">
+            当前项目：<strong style="color:#606266;">{{ currentProjectName }}</strong>
+          </p>
+        </div>
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+          <el-button @click="$router.push('/projects')">项目配置</el-button>
+          <el-button type="primary" @click="$router.push('/create')">
+            <el-icon style="margin-right:4px;"><Plus /></el-icon> 新建任务
+          </el-button>
+        </div>
       </div>
 
       <!-- 训练队列面板 -->
-      <div v-if="queueTasks.length" class="queue-panel">
+      <div v-if="projectState.currentProjectId && queueTasks.length" class="queue-panel">
         <div class="queue-panel-header" @click="queueCollapsed = !queueCollapsed">
           <span class="queue-panel-title">
             <el-icon style="margin-right:6px;"><Sort /></el-icon>
@@ -36,6 +44,7 @@ const TaskList = {
               <div class="queue-item-body">
                 <div class="queue-item-name">{{ t.name }}</div>
                 <div class="queue-item-info">
+                  <span v-if="t.project_id" class="queue-project-tag">{{ projectName(t.project_id) }}</span>
                   <el-tag :type="statusType(t.status)" size="small" effect="dark">{{ statusText(t.status) }}</el-tag>
                   <span v-if="t.status === 'running'" class="queue-item-progress">
                     Epoch {{ t.current_epoch }}/{{ t.total_epochs }}
@@ -56,14 +65,15 @@ const TaskList = {
         </div>
       </div>
 
-      <div v-if="tasks.length" class="task-cards">
-        <el-card v-for="t in tasks" :key="t.id" class="task-card" shadow="hover"
+      <div v-if="projectState.currentProjectId && filteredTasks.length" class="task-cards">
+        <el-card v-for="t in filteredTasks" :key="t.id" class="task-card" shadow="hover"
                  @click="$router.push('/task/' + t.id)">
           <div class="card-header">
             <h3>{{ t.name }}</h3>
             <el-tag :type="statusType(t.status)" size="small">{{ statusText(t.status) }}</el-tag>
           </div>
           <div class="card-meta">
+            <div v-if="t.project_id">项目：{{ projectName(t.project_id) }}</div>
             <div>模型：{{ t.model_config_path }}</div>
             <div>创建：{{ formatTime(t.created_at) }}</div>
           </div>
@@ -84,17 +94,35 @@ const TaskList = {
         </el-card>
       </div>
 
+      <div v-else-if="!projectState.currentProjectId" class="empty-state">
+        <el-empty description="暂无项目或尚未选择：请先在左侧选择项目，或前往「项目配置」新建">
+          <el-button type="primary" @click="$router.push({ path: '/projects', query: { action: 'new' } })">新建项目</el-button>
+        </el-empty>
+      </div>
       <div v-else class="empty-state">
-        <el-empty description="暂无训练任务">
-          <el-button type="primary" @click="$router.push('/create')">创建第一个任务</el-button>
+        <el-empty description="当前项目下暂无训练任务">
+          <el-button type="primary" @click="$router.push('/create')">创建任务</el-button>
         </el-empty>
       </div>
     </div>
   `,
+  inject: ['projectState'],
   data() {
-    return { tasks: [], timer: null, queueCollapsed: false }
+    return {
+      tasks: [],
+      timer: null,
+      queueCollapsed: false,
+    }
   },
   computed: {
+    currentProjectName() {
+      const id = this.projectState.currentProjectId
+      const p = this.projectState.projects.find((x) => x.id === id)
+      return p ? p.name : id
+    },
+    filteredTasks() {
+      return this.tasks
+    },
     queueTasks() {
       const running = this.tasks.filter(t => t.status === 'running')
       const queued = this.tasks
@@ -103,8 +131,18 @@ const TaskList = {
       return [...running, ...queued]
     }
   },
-  async created() {
-    await this.loadTasks()
+  created() {
+    this.loadTasks()
+    this.$watch(
+      () => this.projectState.currentProjectId,
+      () => {
+        this.loadTasks()
+        if (this._sortable) {
+          this._sortable.destroy()
+          this._sortable = null
+        }
+      }
+    )
     this.timer = setInterval(() => this.loadTasks(), POLL_INTERVAL_TASKS)
   },
   mounted() {
@@ -152,11 +190,24 @@ const TaskList = {
         console.error('保存队列顺序失败', e)
       }
     },
+    projectName(pid) {
+      if (!pid) return ''
+      const p = this.projectState.projects.find((x) => x.id === pid)
+      return p ? p.name : pid
+    },
     async loadTasks() {
+      const pid = this.projectState.currentProjectId
+      if (!pid) {
+        this.tasks = []
+        return
+      }
       try {
-        const resp = await fetch('/api/tasks')
-        this.tasks = await resp.json()
-      } catch (e) { console.error(e) }
+        const resp = await fetch('/api/tasks?project_id=' + encodeURIComponent(pid))
+        this.tasks = resp.ok ? await resp.json() : []
+      } catch (e) {
+        console.error(e)
+        this.tasks = []
+      }
     },
     statusType: statusType,
     statusText: statusText,

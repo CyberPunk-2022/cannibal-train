@@ -50,9 +50,14 @@ class TorchVisionDetector(nn.Module):
             )
 
         weights_backbone = ResNet50_Weights.IMAGENET1K_V1 if pretrained_backbone else None
+        # 与 DataLoader 的 image_size 对齐；否则默认 min_size=800、max_size=1333 会在内部放大输入，
+        # 锚点数量上升，torchvision FCOS 的 GT–anchor 匹配为 O(N_anchor×N_gt)，会显著慢于 RetinaNet/YOLO。
+        h, w = image_size[0], image_size[1]
         self._model = factory(
             num_classes=num_classes,
             weights_backbone=weights_backbone,
+            min_size=min(h, w),
+            max_size=max(h, w),
         )
 
     def forward(

@@ -1,8 +1,14 @@
 /**
- * Vue 3 根应用：路由定义 + 全局注册 + 主题切换。
+ * Vue 3 根应用：路由定义 + 全局注册 + 主题切换 + 左侧项目栏（全局当前项目）。
  */
-const { createApp, computed, ref, onMounted, onUnmounted, watch } = Vue
+const { createApp, computed, ref, reactive, provide, onMounted, onUnmounted } = Vue
 const { createRouter, createWebHashHistory, useRoute } = VueRouter
+
+/** 全局项目上下文：左侧栏切换，子页 inject('projectState') 与 API ?project_id= 解耦数据 */
+const projectState = reactive({
+  currentProjectId: typeof localStorage !== 'undefined' ? (localStorage.getItem(CURRENT_PROJECT_KEY) || '') : '',
+  projects: [],
+})
 
 const THEME_KEY = 'cotton-cv-theme'
 
@@ -19,6 +25,7 @@ function applyTheme(mode) {
 const Fallback = { template: '<div style="padding:24px;">页面加载失败，请刷新重试</div>' }
 const routes = [
   { path: '/', component: TaskList || Fallback },
+  { path: '/projects', component: ProjectSettings || Fallback },
   { path: '/create', component: TaskCreate || Fallback },
   { path: '/task/:id', component: TaskDetail || Fallback },
   { path: '/compare', component: ModelCompare || Fallback },
@@ -30,11 +37,43 @@ const router = createRouter({
   routes,
 })
 
+async function loadProjectsForSidebar() {
+  try {
+    const r = await fetch('/api/projects')
+    if (!r.ok) return
+    projectState.projects = await r.json()
+    if (!projectState.currentProjectId && projectState.projects.length) {
+      projectState.currentProjectId = projectState.projects[0].id
+      localStorage.setItem(CURRENT_PROJECT_KEY, projectState.currentProjectId)
+    }
+    if (
+      projectState.currentProjectId &&
+      !projectState.projects.some((p) => p.id === projectState.currentProjectId) &&
+      projectState.projects.length
+    ) {
+      projectState.currentProjectId = projectState.projects[0].id
+      localStorage.setItem(CURRENT_PROJECT_KEY, projectState.currentProjectId)
+    }
+  } catch (e) {
+    console.error(e)
+  }
+}
+
+function setCurrentProject(id) {
+  projectState.currentProjectId = id
+  localStorage.setItem(CURRENT_PROJECT_KEY, id)
+}
+
 const app = createApp({
   setup() {
+    provide('projectState', projectState)
+    provide('setCurrentProject', setCurrentProject)
+    provide('reloadProjects', loadProjectsForSidebar)
+
     const route = useRoute()
     const activeRoute = computed(() => {
       if (route.path.startsWith('/task/')) return '/'
+      if (route.path === '/projects') return '/projects'
       if (route.path === '/alerts') return '/alerts'
       return route.path
     })
@@ -85,13 +124,23 @@ const app = createApp({
       applyTheme(themeMode.value)
       mediaQuery.addEventListener('change', onSystemChange)
       checkHealth()
+      loadProjectsForSidebar()
+      setInterval(loadProjectsForSidebar, 30000)
     })
     onUnmounted(() => {
       mediaQuery.removeEventListener('change', onSystemChange)
       if (healthTimer) clearInterval(healthTimer)
     })
 
-    return { activeRoute, zhCn, themeMode, themeIcon, setTheme }
+    return {
+      activeRoute,
+      zhCn,
+      themeMode,
+      themeIcon,
+      setTheme,
+      projectState,
+      setCurrentProject,
+    }
   },
 })
 
