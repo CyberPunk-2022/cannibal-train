@@ -18,6 +18,7 @@ from ..core.dataset_service import (
     sanitize_upload_relative_path,
     scan_labelme_class_counts,
 )
+from ..core.hf_import import HfImportNotImplementedError, run_huggingface_import
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
@@ -54,6 +55,22 @@ class ScanClassesResponse(BaseModel):
 class SplitRequest(BaseModel):
     split_ratio: list[float] | None = None
     split_seed: int | None = None
+
+
+class HfImportRequest(BaseModel):
+    """从 Hugging Face Hub 导入（一期仅 detection → LabelMe）。"""
+
+    url_or_id: str = Field(..., description="org/name 或 https://huggingface.co/datasets/... ")
+    revision: str | None = Field(default=None, description="分支或 commit，默认 main")
+    split_mode: str = Field(
+        default="hf_native",
+        description="hf_native：沿用 HF 的 train/val/test；resplit：合并后按项目比例重划",
+    )
+    max_samples: int | None = Field(default=2000, description="最多导入样本数（防超时）")
+    config: str | None = Field(default=None, description="load_dataset 的 name / 子配置")
+    adapter: str = Field(default="auto", description="auto 或 coco_objects")
+    import_profile: str | None = Field(default=None, description="默认与 task_type 一致，一期仅 detection")
+    trust_remote_code: bool = Field(default=False, description="是否允许数据集加载脚本（有安全风险）")
 
 
 @router.get("")
@@ -144,6 +161,32 @@ def apply_scanned_classes(project_id: str) -> dict[str, Any]:
         raise HTTPException(400, "未发现任何矩形标注类别，请检查 annotations_dir")
     updated = _store.update_project(project_id, class_names=names)
     return updated or {}
+
+
+@router.post("/{project_id}/import/huggingface")
+def import_huggingface(project_id: str, req: HfImportRequest = Body(...)) -> dict[str, Any]:
+    """从 Hugging Face 拉取检测类数据集并物化为 LabelMe JSON + 图像。"""
+    p = _store.get_project(project_id)
+    if p is None:
+        raise HTTPException(404, "项目不存在")
+    if p.get("task_type") != "detection":
+        raise HTTPException(
+            501,
+            "当前仅支持 task_type=detection 的 HF 导入；其它类型将在后续版本提供",
+        )
+    root = _store.project_root
+    params = req.model_dump() if hasattr(req, "model_dump") else req.dict()
+    try:
+        return run_huggingface_import(p, root, params)
+    except HfImportNotImplementedError as e:
+        raise HTTPException(501, str(e)) from e
+    except RuntimeError as e:
+        msg = str(e)
+        if "datasets" in msg.lower() or "pip install" in msg.lower():
+            raise HTTPException(503, msg) from e
+        raise HTTPException(500, msg) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
 
 
 @router.post("/{project_id}/split")

@@ -13,6 +13,9 @@ tqdm>=4.65.0
 # ---- 多模型对比（YOLOv8 / RT-DETR）----
 ultralytics>=8.1.0
 
+# ---- Hugging Face 数据集导入（看板项目配置）----
+datasets>=2.16.0
+
 # ---- 训练看板 ----
 fastapi>=0.110.0
 python-multipart>=0.0.9

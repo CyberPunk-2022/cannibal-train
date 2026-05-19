@@ -52,14 +52,17 @@ const ConfigForm = {
       </el-row>
       <el-row :gutter="16">
         <el-col :span="12">
-          <el-form-item label="输入尺寸">
-            <el-select v-model="form.image_size" style="width:100%">
-              <el-option label="640 x 640" :value="640" />
-              <el-option label="800 x 800" :value="800" />
-              <el-option label="512 x 512" :value="512" />
-            </el-select>
+          <el-form-item label="输入高度 (H)">
+            <el-input-number v-model="form.image_height" :min="32" :max="4096" :step="32" style="width:100%" />
           </el-form-item>
         </el-col>
+        <el-col :span="12">
+          <el-form-item label="输入宽度 (W)">
+            <el-input-number v-model="form.image_width" :min="32" :max="4096" :step="32" style="width:100%" />
+          </el-form-item>
+        </el-col>
+      </el-row>
+      <el-row :gutter="16">
         <el-col :span="12">
           <el-form-item label="混合精度 (AMP)">
             <el-switch v-model="form.amp" />
@@ -142,7 +145,8 @@ const ConfigForm = {
         num_workers: 8,
         lr: '1e-4',
         weight_decay: '1e-4',
-        image_size: 640,
+        image_height: 640,
+        image_width: 640,
         amp: true,
         augment: true,
         augmentStrategies: ['horizontal_flip', 'vertical_flip', 'color_jitter', 'blur'],
@@ -168,7 +172,15 @@ const ConfigForm = {
         if (d.num_workers != null) this.form.num_workers = d.num_workers
         if (d.lr != null) this.form.lr = String(d.lr)
         if (d.weight_decay != null) this.form.weight_decay = String(d.weight_decay)
-        if (d.image_size != null) this.form.image_size = d.image_size
+        if (d.image_size != null) {
+          if (Array.isArray(d.image_size)) {
+            this.form.image_height = d.image_size[0] ?? 640
+            this.form.image_width = d.image_size[1] ?? this.form.image_height
+          } else {
+            this.form.image_height = d.image_size
+            this.form.image_width = d.image_size
+          }
+        }
         if (d.amp != null) this.form.amp = d.amp
         this.form.name = cfg.name.toUpperCase() + ' 训练'
       }

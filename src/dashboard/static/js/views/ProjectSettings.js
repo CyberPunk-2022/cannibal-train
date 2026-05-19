@@ -113,6 +113,56 @@ const ProjectSettings = {
             </p>
           </el-card>
 
+          <!-- Hugging Face 导入（一期：目标检测 COCO 风格） -->
+          <el-card
+            v-if="currentProject && currentProject.task_type === 'detection'"
+            shadow="never"
+            class="project-config-card"
+          >
+            <template #header>
+              <span class="project-config-card-title">从 Hugging Face 导入</span>
+              <span class="project-config-card-hint">需已安装 datasets（pip install datasets）；默认不信任远程代码</span>
+            </template>
+            <el-input
+              v-model="hfUrl"
+              type="textarea"
+              :rows="2"
+              placeholder="数据集链接或 org/name，例如 https://huggingface.co/datasets/... 或 username/dataset-name"
+              clearable
+            />
+            <div class="project-config-actions-row" style="margin-top:12px;flex-wrap:wrap;gap:8px;">
+              <el-select v-model="hfSplitMode" placeholder="划分模式" style="width:200px;">
+                <el-option label="沿用 HF 划分 (hf_native)" value="hf_native" />
+                <el-option label="合并后按项目比例重划 (resplit)" value="resplit" />
+              </el-select>
+              <el-input-number v-model="hfMaxSamples" :min="1" :max="500000" :step="100" />
+              <span class="project-config-muted" style="font-size:12px;">max_samples</span>
+            </div>
+            <div style="margin-top:10px;">
+              <el-checkbox v-model="hfTrustRemoteCode">允许 trust_remote_code（仅当加载失败且知悉风险时）</el-checkbox>
+            </div>
+            <el-button
+              type="primary"
+              style="margin-top:12px;"
+              :loading="hfImporting"
+              :disabled="!hfUrl.trim()"
+              @click="importFromHuggingface"
+            >
+              导入到当前项目
+            </el-button>
+            <p v-if="hfLastSummary" class="project-config-scan-result" style="margin-top:10px;">{{ hfLastSummary }}</p>
+          </el-card>
+          <el-card
+            v-else-if="currentProject && currentProject.task_type !== 'detection'"
+            shadow="never"
+            class="project-config-card"
+          >
+            <template #header>
+              <span class="project-config-card-title">从 Hugging Face 导入</span>
+            </template>
+            <p class="project-config-muted">当前 task_type 非 detection，HF 导入将在后续版本开放。</p>
+          </el-card>
+
           <!-- 类别扫描 -->
           <el-card shadow="never" class="project-config-card">
             <template #header>
@@ -205,6 +255,12 @@ const ProjectSettings = {
       lastSplitSummary: '',
       pendingFiles: [],
       dropActive: false,
+      hfUrl: '',
+      hfSplitMode: 'hf_native',
+      hfMaxSamples: 2000,
+      hfTrustRemoteCode: false,
+      hfImporting: false,
+      hfLastSummary: '',
     }
   },
   computed: {
@@ -226,6 +282,8 @@ const ProjectSettings = {
       this.lastScanClasses = []
       this.lastSplitSummary = ''
       this.pendingFiles = []
+      this.hfLastSummary = ''
+      this.hfUrl = ''
       this.refresh()
     },
     $route: {
@@ -486,6 +544,51 @@ const ProjectSettings = {
         await this.refresh()
       } catch (e) {
         msg.error('写入失败')
+      }
+    },
+    async importFromHuggingface() {
+      const pid = this.projectState.currentProjectId
+      if (!pid) return
+      const url = (this.hfUrl || '').trim()
+      if (!url) {
+        msg.warning('请填写 Hugging Face 数据集链接或 org/name')
+        return
+      }
+      this.hfImporting = true
+      this.hfLastSummary = ''
+      try {
+        const r = await fetch('/api/projects/' + pid + '/import/huggingface', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            url_or_id: url,
+            split_mode: this.hfSplitMode,
+            max_samples: this.hfMaxSamples,
+            adapter: 'auto',
+            trust_remote_code: this.hfTrustRemoteCode,
+          }),
+        })
+        if (!r.ok) {
+          msg.error(await parseApiError(r))
+          return
+        }
+        const data = await r.json()
+        const w = (data.warnings || []).join('；')
+        this.hfLastSummary =
+          '已写入图像 ' +
+          (data.written_images ?? 0) +
+          '，JSON ' +
+          (data.written_json ?? 0) +
+          (w ? '。' + w : '') +
+          (data.suggested_class_names && data.suggested_class_names.length
+            ? ' 建议类别：' + data.suggested_class_names.join('、')
+            : '')
+        msg.success('HF 导入完成')
+        await this.refresh()
+      } catch (e) {
+        msg.error('导入失败')
+      } finally {
+        this.hfImporting = false
       }
     },
     async runSplit() {

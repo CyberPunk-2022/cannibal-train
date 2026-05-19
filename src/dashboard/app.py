@@ -143,7 +143,7 @@ def create_app(project_root: str | Path, data_dir: str | Path | None = None) -> 
                         "num_workers": train.get("num_workers", 8),
                         "lr": str(opt.get("lr", 1e-4)),
                         "weight_decay": str(opt.get("weight_decay", 1e-4)),
-                        "image_size": mdl.get("image_size", [640, 640])[0],
+                        "image_size": mdl.get("image_size", [640, 640]),
                         "amp": train.get("amp", True),
                     }
                 except Exception:

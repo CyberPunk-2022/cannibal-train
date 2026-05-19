@@ -80,7 +80,7 @@ const TaskCreate = {
         '',
         'model:',
         '  name: "' + modelName + '"',
-        '  image_size: [' + (f.image_size || 640) + ', ' + (f.image_size || 640) + ']',
+        '  image_size: [' + (f.image_height || 640) + ', ' + (f.image_width || 640) + ']',
         '  pretrained_backbone: true',
         '',
         'train:',
@@ -173,7 +173,7 @@ const TaskCreate = {
               weight_decay: parseFloat(f.weight_decay) || 1e-4,
             },
             model: {
-              image_size: [f.image_size || 640, f.image_size || 640],
+              image_size: [f.image_height || 640, f.image_width || 640],
             },
             eval: {
               score_threshold: typeof f.score_threshold === 'number' ? f.score_threshold : 0.5,

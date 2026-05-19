@@ -161,12 +161,11 @@ const TaskDetail = {
               <el-input-number v-model="resumeForm.num_workers" :min="0" :max="32" style="width:100%" />
             </el-tooltip>
           </el-form-item>
-          <el-form-item label="输入尺寸">
-            <el-select v-model="resumeForm.image_size" style="width:100%">
-              <el-option label="512 x 512" :value="512" />
-              <el-option label="640 x 640" :value="640" />
-              <el-option label="800 x 800" :value="800" />
-            </el-select>
+          <el-form-item label="输入高度 (H)">
+            <el-input-number v-model="resumeForm.image_height" :min="32" :max="4096" :step="32" style="width:100%" />
+          </el-form-item>
+          <el-form-item label="输入宽度 (W)">
+            <el-input-number v-model="resumeForm.image_width" :min="32" :max="4096" :step="32" style="width:100%" />
           </el-form-item>
           <el-form-item label="学习率 (lr)">
             <el-input v-model="resumeForm.lr" />
@@ -363,7 +362,8 @@ const TaskDetail = {
         extra_epochs: 10,
         batch_size: 16,
         num_workers: 8,
-        image_size: 640,
+        image_height: 640,
+        image_width: 640,
         lr: '1e-4',
         weight_decay: '1e-4',
         amp: true,
@@ -569,7 +569,13 @@ const TaskDetail = {
       this.resumeForm.batch_size = t.train?.batch_size ?? 16
       this.resumeForm.num_workers = typeof t.train?.num_workers === 'number' ? t.train.num_workers : 8
       const imgSize = t.model?.image_size
-      this.resumeForm.image_size = Array.isArray(imgSize) ? (imgSize[0] ?? 640) : (imgSize ?? 640)
+      if (Array.isArray(imgSize)) {
+        this.resumeForm.image_height = imgSize[0] ?? 640
+        this.resumeForm.image_width = imgSize[1] ?? this.resumeForm.image_height
+      } else {
+        this.resumeForm.image_height = imgSize ?? 640
+        this.resumeForm.image_width = imgSize ?? 640
+      }
       this.resumeForm.lr = String(t.optimizer?.lr ?? '1e-4')
       this.resumeForm.weight_decay = String(t.optimizer?.weight_decay ?? '1e-4')
       this.resumeForm.amp = t.train?.amp !== false
@@ -606,7 +612,7 @@ const TaskDetail = {
               weight_decay: parseFloat(f.weight_decay) || 1e-4,
             },
             model: {
-              image_size: [f.image_size || 640, f.image_size || 640],
+              image_size: [f.image_height || 640, f.image_width || 640],
             },
             eval: { score_threshold: f.score_threshold },
           },

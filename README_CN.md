@@ -9,7 +9,7 @@
 ## 环境
 
 - **Python**：建议 3.12+（`requirements.txt` 注释中示例为 3.13）；**PyTorch（含 CUDA）** 需按本机环境单独安装。
-- **依赖**：`pip install -r requirements.txt`（含 torchvision、ultralytics 等）。
+- **依赖**：`pip install -r requirements.txt`（含 torchvision、ultralytics、看板 **Hugging Face 导入**所需的 **`datasets`** 等）。
 - **权重**：YOLOv8 / RT-DETR 等预训练权重会下载到项目下的 **`weights/`**（首次训练时自动创建）；若曾下载到根目录的 `yolov8s.pt`、`rtdetr-l.pt`，可移到 `weights/` 后删除根目录副本。
 
 ## 第一步：数据层
@@ -46,6 +46,17 @@ python scripts/verify_data.py --config configs/data/default.yaml --split train -
 - `src/data/dataset.py`：检测用 `CannibalDataset`（`torch.utils.data.Dataset`）。
 - `src/data/transforms.py`：Resize + 归一化（当前训练与验证一致）。
 - `src/data/build.py`：`build_dataset` / `build_dataloader`，从配置构建。`train.num_workers`、`train.pin_memory` 按 yaml / 看板任务配置生效；**不再**在 Windows 上强制将 `num_workers` 改为 `0`。若多进程 DataLoader 卡死，可将 `train.num_workers` 设为 `0`。
+
+### 5. 从 Hugging Face 导入（一期：仅目标检测）
+
+需已安装 **`datasets`**（见 `requirements.txt`）。首次拉取会访问 Hub（需网络）。使用镜像时可按 Hugging Face 文档设置环境变量（如 `HF_ENDPOINT`）。
+
+- **看板**：**项目配置** → 粘贴数据集地址（`https://huggingface.co/datasets/org/name` 或 `org/name`）→ 选择划分模式 → **导入到当前项目**。图像与 LabelMe JSON 写入配置的 `images_dir` / `annotations_dir`（如 `hf_import/...`），与现有训练流水线一致。
+- **API**：`POST /api/projects/{project_id}/import/huggingface`，JSON 含 `url_or_id`、可选 `revision`、`split_mode`、`max_samples`、`config`、`adapter`、`trust_remote_code` 等。
+- **划分模式**：**`hf_native`** 按 HF 的 train / validation（映射为 val）/ test 写入划分列表；**`resplit`** 先合并再按项目 **划分比例与种子** 调用与「执行划分」相同的逻辑。
+- **格式**：**`auto`** 要求行内为 COCO 风格：`image` + **`objects`** 或 **`annotations`**，且 `bbox` 为像素坐标 `[x,y,w,h]`。纯分类数据集在一期不支持。
+- **安全**：`trust_remote_code` 默认 **`false`**，仅在信任该数据集加载脚本时开启。
+- **后续**：OCR、分类等将走不同 **ImportProfile**（见 `src/dashboard/core/hf_import/`），不强行复用检测 LabelMe 路径。
 
 ## 第二步：训练（多模型 + 闭环）
 
@@ -119,7 +130,7 @@ python scripts/export_compare.py --split test --output output/compare.md --pairs
 ### 多项目与 GPU 全局调度
 
 - **项目**：`GET/POST/PATCH/DELETE /api/projects`；首次启动会在 SQLite 中创建**默认项目**（名称/slug 可能带历史文案），新建项目默认数据目录一般为 `data/projects/<项目ID>/`。
-- **数据集**：`/api/projects/{id}/scan-classes`、`apply-scanned-classes`、`split` 与页面「项目配置」一致（LabelMe 扫类、划分）。
+- **数据集**：`/api/projects/{id}/scan-classes`、`apply-scanned-classes`、`split`、`import/huggingface` 与页面「项目配置」一致（LabelMe 扫类、划分、可选 HF 导入）。
 - **任务**：创建任务需 `project_id`；输出多在 `output/projects/<project_id>/runs/<run>/`。**全局仅一个** `running` 训练，其余 `queued`，按 `queue_order` 与创建时间调度。
 - **GPU 单槽**：`global_gpu_slot` 协调训练 / 评估 / 推理，避免多路并行占 GPU。
 - **场景扩展**：`projects.task_type` 当前仅 **`detection`**；预留见 `src/dashboard/core/scenario_registry.py`。
@@ -195,6 +206,7 @@ python scripts/dashboard.py
 - `src/dashboard/core/manager.py`：训练子进程与队列
 - `src/dashboard/core/monitor.py`：指标轮询与推送
 - `src/dashboard/core/dataset_service.py`：扫类与划分
+- `src/dashboard/core/hf_import/`：Hugging Face Hub 导入（一期：detection → LabelMe）
 - `src/dashboard/core/eval_lock.py`、`global_gpu_slot.py`：资源互斥
 - `src/dashboard/static/`：前端 SPA
 - `scripts/dashboard.py`：启动入口
@@ -202,3 +214,4 @@ python scripts/dashboard.py
 ## 后续规划
 
 - 推理与桌面端展示等可参考 `docs/软件详设方案.md` 等文档（与当前 Web 看板并行演进）。
+- **Hugging Face** 侧可扩展更多 **import_profile**（分类、OCR 等）及大库 **后台任务**；一期以检测物化为先。

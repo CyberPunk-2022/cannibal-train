@@ -9,7 +9,7 @@ A **PyTorch**-based **object detection** training and evaluation pipeline with a
 ## Environment
 
 - **Python**: 3.12+ recommended (`requirements.txt` comments mention 3.13 as an example). Install **PyTorch (with CUDA)** for your machine separately.
-- **Dependencies**: `pip install -r requirements.txt` (includes torchvision, ultralytics, etc.).
+- **Dependencies**: `pip install -r requirements.txt` (includes torchvision, ultralytics, **`datasets`** for Hugging Face import in the dashboard, etc.).
 - **Weights**: YOLOv8 / RT-DETR pretrained weights download into **`weights/`** (created on first training). If you already have `yolov8s.pt` / `rtdetr-l.pt` in the repo root, move them under `weights/` and remove the root copies.
 
 ## Step 1: Data layer
@@ -46,6 +46,17 @@ If you see `images shape: ...` and no errors, the data layer is OK.
 - `src/data/dataset.py`: `CannibalDataset` (`torch.utils.data.Dataset`).
 - `src/data/transforms.py`: resize + normalization (same for train/val today).
 - `src/data/build.py`: `build_dataset` / `build_dataloader`. `train.num_workers` and `train.pin_memory` follow YAML or dashboard task config; Windows **no longer** forces `num_workers` to `0`. If the DataLoader hangs with multiprocessing, set `train.num_workers` to `0`.
+
+### 5. Hugging Face import (phase 1 — detection only)
+
+Requires the **`datasets`** package (`requirements.txt`). First run may download data from the Hub (network required). For mirrors, follow Hugging Face docs (e.g. `HF_ENDPOINT`).
+
+- **Dashboard**: **Project settings** → paste a dataset URL (`https://huggingface.co/datasets/org/name`) or `org/name`, choose split mode, **Import**. Images and LabelMe JSON are written under `images_dir` / `annotations_dir` (e.g. `hf_import/...`) and match the existing training pipeline.
+- **API**: `POST /api/projects/{project_id}/import/huggingface` with JSON (`url_or_id`, optional `revision`, `split_mode`, `max_samples`, `config`, `adapter`, `trust_remote_code`, …).
+- **Split modes**: **`hf_native`** maps HF splits to `train` / `validation`(→`val`) / `test` when writing split lists; **`resplit`** merges all loaded rows, materializes files, then runs the same random split as **Project settings → split** using the project’s `split_ratio` / `split_seed`.
+- **Format**: **`auto`** expects COCO-style rows: `image` plus **`objects`** or **`annotations`** with pixel `bbox` `[x, y, w, h]`. Classification-only datasets are **not** supported in this phase.
+- **Security**: `trust_remote_code` defaults to **`false`**; enable only if you trust the dataset’s loading code.
+- **Future task types** (OCR, classification, …) are intended to use separate **import profiles** under `src/dashboard/core/hf_import/` without changing the detection LabelMe path.
 
 ## Step 2: Training (multi-model)
 
@@ -119,7 +130,7 @@ python scripts/export_compare.py --split test --output output/compare.md --pairs
 ### Multi-project and global GPU scheduling
 
 - **Projects**: `GET/POST/PATCH/DELETE /api/projects`; first boot seeds a **default project** (name/slug may be legacy). New projects default data under `data/projects/<project_id>/`.
-- **Dataset APIs**: `/api/projects/{id}/scan-classes`, `apply-scanned-classes`, `split`—same flows as **Project settings** in the UI (LabelMe class scan, splits).
+- **Dataset APIs**: `/api/projects/{id}/scan-classes`, `apply-scanned-classes`, `split`, **`import/huggingface`**—same flows as **Project settings** in the UI (LabelMe class scan, splits, optional HF import).
 - **Tasks**: require `project_id`; outputs mostly under `output/projects/<project_id>/runs/<run>/`. Only **one** task is `running` globally; others are `queued` by `queue_order` and creation time.
 - **GPU single slot**: `global_gpu_slot` serializes train / eval / inference.
 - **Scenarios**: `projects.task_type` is **`detection`** only for now; see `src/dashboard/core/scenario_registry.py`.
@@ -195,6 +206,7 @@ Default **8003**: `http://127.0.0.1:8003`. Use `--port` / `--host` to change bin
 - `src/dashboard/core/manager.py`: training subprocess + queue
 - `src/dashboard/core/monitor.py`: metrics tail + push
 - `src/dashboard/core/dataset_service.py`: class scan + splits
+- `src/dashboard/core/hf_import/`: Hugging Face Hub import (phase 1: detection → LabelMe)
 - `src/dashboard/core/eval_lock.py`, `global_gpu_slot.py`: mutual exclusion
 - `src/dashboard/static/`: frontend SPA
 - `scripts/dashboard.py`: entrypoint
@@ -202,3 +214,4 @@ Default **8003**: `http://127.0.0.1:8003`. Use `--port` / `--host` to change bin
 ## Roadmap
 
 - Desktop inference / live display ideas live under `docs/` (e.g. `docs/软件详设方案.md`), alongside the current web dashboard.
+- Additional **Hugging Face import profiles** (classification, OCR, …) and optional **background jobs** for very large datasets may be added later; detection remains the first supported path.
