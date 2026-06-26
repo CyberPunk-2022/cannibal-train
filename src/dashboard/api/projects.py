@@ -18,7 +18,16 @@ from ..core.dataset_service import (
     sanitize_upload_relative_path,
     scan_labelme_class_counts,
 )
-from ..core.hf_import import HfImportNotImplementedError, run_huggingface_import
+try:
+    from ..core.hf_import import HfImportNotImplementedError, run_huggingface_import
+except ModuleNotFoundError:
+    class HfImportNotImplementedError(RuntimeError):
+        pass
+
+    def run_huggingface_import(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise HfImportNotImplementedError(
+            "Hugging Face import module is not available in this checkout."
+        )
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
