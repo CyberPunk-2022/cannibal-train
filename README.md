@@ -84,18 +84,18 @@ If training stops, GPU usage drops, and `train.log` has no traceback, the proces
 
 **Debug mode**: enable **diagnostic mode** when creating or resuming a task, or set `CVTRAIN_DEBUG=1` before starting the dashboard (legacy: `COTTON_DEBUG_TRAIN`). Training prints `[TRACE]` lines to `train.log`; after a hang, check the **last** `[TRACE]` line:
 
-| Last TRACE line | Likely stall point |
-|-----------------|-------------------|
-| `batch_done N` | Next DataLoader batch (or a slow `__getitem__`) |
-| `batch_start N` | `images.to(device)` |
-| `batch_gpu N` | Forward |
-| `batch_forward N` | Backward |
-| `batch_backward N` | AMP unscale / clip / optimizer step |
-| `batch_unscale N` | After `scaler.unscale_`, before `clip_grad_norm` |
-| `batch_clip N` | After clip, before `scaler.step` |
-| `batch_opt_step N` | After `scaler.step`, before `scaler.update` |
-| `batch_scaler_update N` | After `scaler.update` |
-| `dataset_load_raw K` | Mosaic/Mixup loading sample K |
+| Last TRACE line         | Likely stall point                               |
+|-------------------------|--------------------------------------------------|
+| `batch_done N`          | Next DataLoader batch (or a slow `__getitem__`)  |
+| `batch_start N`         | `images.to(device)`                              |
+| `batch_gpu N`           | Forward                                          |
+| `batch_forward N`       | Backward                                         |
+| `batch_backward N`      | AMP unscale / clip / optimizer step              |
+| `batch_unscale N`       | After `scaler.unscale_`, before `clip_grad_norm` |
+| `batch_clip N`          | After clip, before `scaler.step`                 |
+| `batch_opt_step N`      | After `scaler.step`, before `scaler.update`      |
+| `batch_scaler_update N` | After `scaler.update`                            |
+| `dataset_load_raw K`    | Mosaic/Mixup loading sample K                    |
 
 **Mitigations** (try in order):
 
@@ -154,27 +154,27 @@ python scripts/export_compare.py --split test --output output/compare.md --pairs
 - **Defaults**: `configs/dashboard/alert_config.yaml`
 - **Local overrides (optional)**: `output/dashboard/alert_config.yaml` (merged on top)
 
-| Key | Meaning | Default (see `configs/dashboard/alert_config.yaml`) |
-|-----|---------|-----------------------------------------------------|
-| `enabled` | Enable background polling | `true` |
-| `poll_interval_sec` | Poll interval (s) | `30` |
-| `gpu_util_threshold_pct` | Whole-GPU util ≤ this (%) counts as “low” | `8` |
-| `gpu_low_duration_sec` | Seconds of sustained “low” before firing | `180` |
-| `cooldown_sec` | Cooldown per task + alert code | `3600` |
-| `max_alert_lines` | Max lines scanned for history; oldest trimmed | `10000` |
-| `residual_train_guard_enabled` | Before new train, detect stray `train.py` | `true` |
-| `residual_train_guard_kill` | Kill stray process tree if found | `true` |
-| `trn_gpu_idle_pyspy_dump` | After `TRN_GPU_IDLE`, run `py-spy dump` on train PID | `true` |
-| `pyspy_timeout_sec` | `py-spy` subprocess timeout (s) | `30` |
-| `pyspy_log_max_bytes` | Max UTF-8 bytes per log line; overflow → `pyspy_dumps/` | `100000` |
+| Key                            | Meaning                                                 | Default (see `configs/dashboard/alert_config.yaml`) |
+|--------------------------------|---------------------------------------------------------|-----------------------------------------------------|
+| `enabled`                      | Enable background polling                               | `true`                                              |
+| `poll_interval_sec`            | Poll interval (s)                                       | `30`                                                |
+| `gpu_util_threshold_pct`       | Whole-GPU util ≤ this (%) counts as “low”               | `8`                                                 |
+| `gpu_low_duration_sec`         | Seconds of sustained “low” before firing                | `180`                                               |
+| `cooldown_sec`                 | Cooldown per task + alert code                          | `3600`                                              |
+| `max_alert_lines`              | Max lines scanned for history; oldest trimmed           | `10000`                                             |
+| `residual_train_guard_enabled` | Before new train, detect stray `train.py`               | `true`                                              |
+| `residual_train_guard_kill`    | Kill stray process tree if found                        | `true`                                              |
+| `trn_gpu_idle_pyspy_dump`      | After `TRN_GPU_IDLE`, run `py-spy dump` on train PID    | `true`                                              |
+| `pyspy_timeout_sec`            | `py-spy` subprocess timeout (s)                         | `30`                                                |
+| `pyspy_log_max_bytes`          | Max UTF-8 bytes per log line; overflow → `pyspy_dumps/` | `100000`                                            |
 
 **Alert codes**
 
-| Code | slug | Meaning |
-|------|------|---------|
-| `1001` | `TRN_GPU_IDLE` | Training: whole-GPU util stays low; optional `py-spy dump` (install `py-spy`) |
-| `1002` | `TRN_RESIDUAL_TRAIN` | Before new train: stray project `train.py` without owning task; optional kill |
-| (reserved) `1010` | `TRN_LOG_STALL` | `train.log` not growing (future) |
+| Code              | slug                 | Meaning                                                                       |
+|-------------------|----------------------|-------------------------------------------------------------------------------|
+| `1001`            | `TRN_GPU_IDLE`       | Training: whole-GPU util stays low; optional `py-spy dump` (install `py-spy`) |
+| `1002`            | `TRN_RESIDUAL_TRAIN` | Before new train: stray project `train.py` without owning task; optional kill |
+| (reserved) `1010` | `TRN_LOG_STALL`      | `train.log` not growing (future)                                              |
 
 #### Adding a built-in alert (developer checklist)
 
