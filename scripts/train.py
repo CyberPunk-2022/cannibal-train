@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import random
 import sys
@@ -57,6 +58,49 @@ from src.utils import get_logger, init_logging, merge_config
 logger = get_logger(__name__)
 
 
+def build_scheduler(optimizer, sched_cfg: dict, epochs: int, start_epoch: int = 0):
+    """Reconstruct the LR from the epoch, including when extending an older run."""
+
+    if sched_cfg.get("name", "cosine") != "cosine":
+        raise ValueError("This training entrypoint currently supports scheduler.name=cosine only")
+    warmup_epochs = int(sched_cfg.get("warmup_epochs", 0))
+    min_lr_ratio = float(sched_cfg.get("min_lr_ratio", 0.01))
+
+    if warmup_epochs < 0:
+        raise ValueError("scheduler.warmup_epochs must be >= 0")
+
+    if warmup_epochs >= epochs:
+        logger.warning(
+            "训练轮数 epochs=%d 不足以完成 warmup_epochs=%d，"
+            "本次运行自动关闭 Warmup，仅用于短期测试。",
+            epochs,
+            warmup_epochs,
+        )
+        warmup_epochs = 0
+    if not (0 < min_lr_ratio <= 1):
+        raise ValueError("Require 0 < scheduler.min_lr_ratio <= 1")
+
+    # LambdaLR is stepped once after each training epoch, not per batch.
+    # At epoch 1 use the initial multiplier. Warm up until warmup_epochs,
+    # then cosine-decay to min_lr_ratio.
+    def lr_factor(epoch_index: int) -> float:
+        if warmup_epochs > 0 and epoch_index < warmup_epochs:
+            return (epoch_index + 1) / warmup_epochs
+        t = (epoch_index - warmup_epochs) / max(epochs - warmup_epochs - 1, 1)
+        t = min(max(t, 0.0), 1.0)
+        return min_lr_ratio + (1.0 - min_lr_ratio) * 0.5 * (1.0 + math.cos(math.pi * t))
+
+
+    logger.info(
+        "Scheduler: warmup_epochs=%d, min_lr_ratio=%.4f, total_epochs=%d",
+        warmup_epochs, min_lr_ratio, epochs,
+    )
+
+    return torch.optim.lr_scheduler.LambdaLR(
+        optimizer, lr_lambda=lr_factor, last_epoch=start_epoch - 1
+    )
+
+
 def main() -> None:
     init_logging()
     parser = argparse.ArgumentParser()
@@ -87,7 +131,9 @@ def main() -> None:
         torch.cuda.manual_seed_all(seed)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    class_names = list(cfg.get("class_names", ["棉秆"]))
+    class_names = list(cfg.get("class_names") or [])
+    if not class_names or len(set(class_names)) != len(class_names):
+        raise ValueError("class_names must be non-empty and unique")
     num_classes = len(class_names)
     model_cfg = cfg.get("model", {})
     image_size = tuple(model_cfg.get("image_size", [640, 640]))
@@ -115,7 +161,7 @@ def main() -> None:
     model = build_model(cfg, num_classes=num_classes)
     model = model.to(device)
     opt_cfg = cfg.get("optimizer", {})
-    lr = opt_cfg.get("lr", 1e-4)
+    lr = float(opt_cfg.get("lr", 1e-4))
     # Windows + CUDA：默认 foreach=False，避免 _multi_tensor_adam 内对 state_steps 做 _get_value/.item()
     # 时与 GPU 同步卡死（见 .cursor/rules/rtdetr-training-hang-archive.mdc）。train.adam_foreach 可覆盖。
     _foreach_def = False if sys.platform == "win32" else True
@@ -135,12 +181,14 @@ def main() -> None:
         sys.platform,
     )
     epochs = args.epochs if args.epochs is not None else train_opts.get("epochs", 50)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=lr * 0.01)
-
     start_epoch = 0
+    best_val_loss = float("inf")
     if args.resume:
-        start_epoch = load_checkpoint(args.resume, model, optimizer=optimizer, scheduler=scheduler, device=device)
-        start_epoch += 1
+        metadata = {}
+        start_epoch = load_checkpoint(
+            args.resume, model, optimizer=optimizer, device=device, metadata=metadata,
+        ) + 1
+        best_val_loss = float(metadata.get("best_val_loss", metadata.get("val_loss", float("inf"))))
         # load_state_dict 会用 checkpoint 里的 param_groups 覆盖当前组；旧 ckpt 常带 foreach=True，
         # 会把上面 AdamW(..., foreach=False) 盖掉，导致仍走 _multi_tensor_adam 卡死。
         _fe = bool(adam_foreach)
@@ -149,13 +197,18 @@ def main() -> None:
             g["foreach"] = _fe
         logger.info("续训: 已按 train.adam_foreach=%r 写回 optimizer.foreach（覆盖 checkpoint param_groups）", _fe)
 
+    # Rebuild from the selected total epoch count. Legacy checkpoints saved
+    # CosineAnnealingLR state, which cannot be loaded by LambdaLR.
+    for group in optimizer.param_groups:
+        group["initial_lr"] = lr
+    scheduler = build_scheduler(optimizer, cfg.get("scheduler") or {}, epochs, start_epoch)
+
     out_cfg = cfg.get("output", {})
     out_dir = Path(out_cfg.get("dir", "output")) / out_cfg.get("exp_name", "retinanet")
     out_dir.mkdir(parents=True, exist_ok=True)
     save_best = out_cfg.get("save_best", True)
     save_last = out_cfg.get("save_last", True)
     save_interval = out_cfg.get("save_interval_epochs", 1)
-    best_val_loss = float("inf")
 
     amp = train_opts.get("amp", True)
     grad_clip = train_opts.get("grad_clip_norm", 0.1)
@@ -177,7 +230,6 @@ def main() -> None:
             amp=amp,
             grad_clip_norm=grad_clip,
         )
-        scheduler.step()
         val_loss = run_val_epoch(model, val_loader, device, image_size=image_size, num_classes=num_classes)
         current_lr = optimizer.param_groups[0]["lr"]
         logger.info(
@@ -185,16 +237,22 @@ def main() -> None:
             epoch + 1, epochs, train_losses["loss"], val_loss, current_lr,
         )
 
-        is_best = save_best and val_loss < best_val_loss
+        # Prepare next epoch LR before checkpointing to make resume consistent.
+        scheduler.step()
+        is_best = val_loss < best_val_loss
         if is_best:
             best_val_loss = val_loss
             no_improve_count = 0
-            save_checkpoint(out_dir / "best.pth", model, epoch, optimizer=optimizer, scheduler=scheduler, extra={"val_loss": val_loss})
-            logger.info("Saved best checkpoint (val_loss=%.4f)", val_loss)
         else:
             no_improve_count += 1
+        extra = {"val_loss": val_loss, "best_val_loss": best_val_loss}
+        if is_best and save_best:
+            save_checkpoint(out_dir / "best.pth", model, epoch, optimizer=optimizer,
+                            scheduler=scheduler, extra=extra)
+            logger.info("Saved best checkpoint (val_loss=%.4f)", val_loss)
         if save_last and ((epoch + 1) % save_interval == 0 or epoch + 1 == epochs):
-            save_checkpoint(out_dir / "last.pth", model, epoch, optimizer=optimizer, scheduler=scheduler, extra={"val_loss": val_loss})
+            save_checkpoint(out_dir / "last.pth", model, epoch, optimizer=optimizer,
+                            scheduler=scheduler, extra=extra)
 
         early_stopped = (early_stop_patience > 0 and no_improve_count >= early_stop_patience)
 

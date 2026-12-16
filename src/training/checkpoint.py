@@ -48,6 +48,7 @@ def load_checkpoint(
     optimizer: Optimizer | None = None,
     scheduler: Any = None,
     device: torch.device | None = None,
+    metadata: dict[str, Any] | None = None,
 ) -> int:
     """
     加载 checkpoint，返回 epoch。
@@ -58,6 +59,10 @@ def load_checkpoint(
         raise FileNotFoundError(f"Checkpoint not found: {path}")
     ckpt = torch.load(path, map_location=device, weights_only=False)
     model.load_state_dict(ckpt["model"], strict=True)
+    if metadata is not None:
+        for key in ("val_loss", "best_val_loss"):
+            if key in ckpt:
+                metadata[key] = ckpt[key]
     epoch = int(ckpt.get("epoch", 0))
     if optimizer is not None and "optimizer" in ckpt:
         optimizer.load_state_dict(ckpt["optimizer"])

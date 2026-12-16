@@ -130,7 +130,11 @@ def run_val_epoch(
     """跑一个 epoch 验证，返回平均 loss（不反传）。
     torchvision 检测模型仅在 training 模式下传入 targets 时才返回 loss 字典，故此处用 train() 做前向以拿到 loss，不反传。
     """
-    model.train()  # 保证 forward(images, targets) 返回 loss_dict 而非推理 list
+    model.train()
+    # Keep detection losses enabled without updating statistics on validation images.
+    for module in model.modules():
+        if isinstance(module, torch.nn.modules.batchnorm._BatchNorm):
+            module.eval()
     total_loss = 0.0
     n_batches = 0
     pbar = tqdm(
