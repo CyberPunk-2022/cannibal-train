@@ -86,7 +86,7 @@ def start_eval(
 
     eval_metrics = task.get("eval_metrics") or {}
     cached = eval_metrics.get(split) if isinstance(eval_metrics, dict) else None
-    if not refresh and cached:
+    if not refresh and cached and (cached.get("metrics") or {}).get("metrics_version") == 2:
         return {
             "started": False,
             "cached": True,
@@ -132,10 +132,8 @@ def start_eval(
             _eval_logger.addHandler(handler)
             try:
                 config = task["config"]
-                score_thr = config.get("eval", {}).get("score_threshold", 0.5)
                 metrics = evaluate_checkpoint(
                     config, str(ckpt), split=split,
-                    score_threshold=score_thr,
                     num_workers=_train_num_workers(config),
                     progress_file=log_file,
                 )
@@ -212,7 +210,7 @@ def get_eval(
     eval_metrics = task.get("eval_metrics") or {}
     cached = eval_metrics.get(split) if isinstance(eval_metrics, dict) else None
 
-    if not refresh and cached:
+    if not refresh and cached and (cached.get("metrics") or {}).get("metrics_version") == 2:
         return {
             "metrics": cached.get("metrics", cached),
             "cached": True,
@@ -234,10 +232,8 @@ def get_eval(
     metrics: dict[str, Any] | None = None
     try:
         config = task["config"]
-        score_thr = config.get("eval", {}).get("score_threshold", 0.5)
         metrics = evaluate_checkpoint(
             config, str(ckpt), split=split,
-            score_threshold=score_thr,
             num_workers=_train_num_workers(config),
         )
     except Exception as e:

@@ -206,7 +206,7 @@ const ProjectSettings = {
       <el-dialog v-model="showCreateDialog" title="新建项目" width="480px" destroy-on-close @opened="onCreateDialogOpened">
         <el-form label-position="top">
           <el-form-item label="项目名称" required>
-            <el-input v-model="newName" placeholder="例如：产线 A 异纤数据" clearable />
+            <el-input v-model="newName" placeholder="例如：产线 A 缺陷检测" clearable />
           </el-form-item>
           <el-form-item label="导入数据（可选）">
             <input

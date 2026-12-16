@@ -1,1 +1,1 @@
-# cotton_cv src package
+"""Cannibal Train."""

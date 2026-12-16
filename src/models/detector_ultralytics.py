@@ -54,6 +54,7 @@ class UltralyticsDetector(nn.Module):
         self.model_name = model_name
         self.num_classes = num_classes
         self.image_size = image_size
+        self.conf_thres = 0.05
         self._is_rtdetr = "rtdetr" in model_name.lower()
 
         det_model = self._create_model(model_name, num_classes, pretrained)
@@ -197,7 +198,7 @@ class UltralyticsDetector(nn.Module):
         self, preds: Any, images: torch.Tensor,
     ) -> list[dict[str, Any]]:
         dets = non_max_suppression(
-            preds, conf_thres=0.05, iou_thres=0.45, nc=self.num_classes,
+            preds, conf_thres=self.conf_thres, iou_thres=0.45, nc=self.num_classes,
         )
         out: list[dict[str, Any]] = []
         for d in dets:
@@ -231,7 +232,7 @@ class UltralyticsDetector(nn.Module):
         out: list[dict[str, Any]] = []
         for i in range(bboxes_xyxy.shape[0]):
             max_scores, cls = scores[i].max(dim=-1)
-            mask = max_scores > 0.05
+            mask = max_scores >= self.conf_thres
             if mask.any():
                 out.append({
                     "boxes": bboxes_xyxy[i][mask],

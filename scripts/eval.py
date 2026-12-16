@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import argparse
-import sys
+import json
 from pathlib import Path
 
 import yaml
@@ -27,7 +27,19 @@ def main() -> None:
     parser.add_argument("--split", type=str, default="test")
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--num-workers", type=int, default=8)
-    parser.add_argument("--score-threshold", type=float, default=0.5)
+    parser.add_argument(
+        "--ap-score-threshold", "--score-threshold", dest="score_threshold", type=float, default=None,
+        help="Low confidence floor for AP curves (default: eval.ap_score_threshold or 0.001)"
+    )
+    parser.add_argument(
+        "--operating-score-threshold", type=float, default=None,
+        help="Independent confidence threshold for Precision/Recall (default 0.25)"
+    )
+    parser.add_argument(
+        "--operating-iou-threshold", type=float, default=None,
+        help="IoU threshold for fixed-threshold Precision/Recall (default 0.50)"
+    )
+    parser.add_argument("--report", type=Path, help="Write metrics and NWD parameters to JSON")
     parser.add_argument("--save-viz", type=str, default=None, help="Save visualization images to this dir")
     parser.add_argument("--max-viz", type=int, default=20, help="Max number of images to visualize when --save-viz")
     args = parser.parse_args()
@@ -48,6 +60,8 @@ def main() -> None:
         batch_size=args.batch_size,
         num_workers=args.num_workers,
         score_threshold=args.score_threshold,
+        operating_score_threshold=args.operating_score_threshold,
+        operating_iou_threshold=args.operating_iou_threshold,
         return_predictions=return_preds,
     )
     if return_preds:
@@ -56,28 +70,68 @@ def main() -> None:
         metrics = result
 
     logger.info(
-        "Split=%s  mAP=%.4f  AP50=%.4f  AP75=%.4f  P=%.4f  R=%.4f",
+        "Split=%s  mAP=%.4f  AP50=%.4f  AP75=%.4f  "
+        "P@conf=%.3f,IoU=%.2f: %.4f  R: %.4f",
         args.split,
         metrics["mAP"],
         metrics["AP50"],
         metrics["AP75"],
+        metrics["operating_score_threshold"],
+        metrics["operating_iou_threshold"],
         metrics["precision"],
         metrics["recall"],
     )
     print(format_metrics_table(metrics))
+    if args.report:
+        model = cfg["model"]
+        report = {
+            "split": args.split,
+            "nwd_weight": model.get("nwd_weight"),
+            "nwd_constant": model.get("nwd_constant"),
+            "metrics": metrics,
+        }
+        args.report.parent.mkdir(parents=True, exist_ok=True)
+        args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
 
     if args.save_viz and args.max_viz > 0 and return_preds:
         out_dir = Path(args.save_viz)
         out_dir.mkdir(parents=True, exist_ok=True)
-        class_names = list(cfg.get("class_names", ["棉秆"]))
+        class_names = list(cfg["class_names"])
         n = min(len(preds), args.max_viz)
+        saved = 0
+        failed = 0
         for idx in range(n):
-            path = image_paths[idx]
-            if not path or not Path(path).exists():
-                continue
-            out_path = out_dir / f"viz_{idx:04d}_{Path(path).name}"
-            save_visualization(path, preds[idx], gts[idx], out_path, class_names, in_normalized=True)
-        logger.info("Saved %d visualization images to %s", n, out_dir)
+            path = image_paths[idx] if idx < len(image_paths) else ""
+            out_path = out_dir / f"viz_{idx:04d}.png"
+            pred = preds[idx]
+            threshold = metrics["operating_score_threshold"]
+            keep = pred["scores"] >= threshold
+            display_pred = {
+                "boxes": pred["boxes"][keep],
+                "scores": pred["scores"][keep],
+                "labels": pred["labels"][keep],
+            }
+            try:
+                save_visualization(
+                    path, display_pred, gts[idx], out_path, class_names,
+                    in_normalized=True,
+                )
+                saved += 1
+            except Exception as exc:
+                failed += 1
+                logger.warning(
+                    "Visualization failed for item %d (source=%r): %s",
+                    idx, path, exc,
+                )
+        logger.info(
+            "Visualization summary: requested=%d, saved=%d, failed=%d, output=%s",
+            n, saved, failed, out_dir.resolve(),
+        )
+        if saved == 0:
+            raise RuntimeError(
+                f"No visualization images saved to {out_dir.resolve()}; "
+                "inspect warnings above for missing LabelMe image paths/data."
+            )
 
 
 if __name__ == "__main__":

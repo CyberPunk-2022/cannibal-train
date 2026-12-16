@@ -1,0 +1,36 @@
+data_config: configs/data/default.yaml
+
+model:
+  ema_groups: 8
+  ema_layers: [22, 26, 30]
+  image_size: [96, 640]
+  name: rtdetr_dysample_bifpn_ema
+  pretrained_backbone: true
+  pretrained_from: rtdetr-l
+  ultralytics_yaml: src/models/ultralytics_yamls/rtdetr-dysample-bifpn-v2.yaml
+
+train:
+  batch_size: 8
+  epochs: 50
+  num_workers: 8
+  pin_memory: true
+  amp: true
+  grad_clip_norm: 0.1
+  seed: 42
+
+optimizer:
+  lr: 5.0e-05
+  name: adamw
+  weight_decay: 0.0001
+
+scheduler:
+  min_lr_ratio: 0.01
+  name: cosine
+  warmup_epochs: 5
+
+output:
+  dir: output
+  exp_name: rtdetr_dysample_bifpn_ema_v2
+  save_best: true
+  save_last: true
+  save_interval_epochs: 1

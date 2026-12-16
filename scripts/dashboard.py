@@ -7,9 +7,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
-from pathlib import Path
 
-import uvicorn
 from uvicorn import Config, Server
 
 import common
@@ -45,7 +43,7 @@ def main() -> None:
 
     app = create_app(project_root=ROOT)
 
-    print(f"\n  棉花异纤检测 · 训练看板")
+    print("\n  Cannibal Train · 视觉训练看板")
     print(f"  http://{args.host}:{args.port}\n")
 
     # 与原先 uvicorn.run 一致：未传入 reload（--reload 仅占位，需改为 import 字符串才能用 uvicorn 热重载）

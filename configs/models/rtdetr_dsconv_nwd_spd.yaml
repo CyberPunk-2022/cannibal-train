@@ -1,0 +1,48 @@
+data_config: configs/data/default.yaml
+
+model:
+  name: rtdetr_dsconv_nwd_spd
+  image_size: [96, 640]
+  pretrained_backbone: true
+  pretrained_from: rtdetr-l
+  ultralytics_yaml: src/models/ultralytics_yamls/rtdetr-dysample-bifpn-sum.yaml
+  ema_layers: []
+  ema_groups: 8
+  fusion_sum: true
+  transfer_policy: backbone_only
+  dsconv_enabled: true
+  dsconv_layer: 10
+  dsconv_channels: 64
+  dsconv_kernel: 9
+  dsconv_scope: 1.0
+  dsconv_residual_init: 0.1
+  nwd_weight: 0.5
+  nwd_constant: 33.0
+  spd_layers: [23, 27]
+  spd_kernel: 3
+
+train:
+  batch_size: 8
+  epochs: 50
+  num_workers: 8
+  pin_memory: true
+  amp: true
+  grad_clip_norm: 0.1
+  seed: 42
+
+optimizer:
+  lr: 0.0001
+  name: adamw
+  weight_decay: 0.0001
+
+scheduler:
+  min_lr_ratio: 0.01
+  name: cosine
+  warmup_epochs: 3
+
+output:
+  dir: output
+  exp_name: rtdetr_dsconv_nwd_spd
+  save_best: true
+  save_last: true
+  save_interval_epochs: 1

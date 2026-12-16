@@ -27,7 +27,7 @@ def run_evaluation(
     num_classes: int,
     class_names: list[str],
     *,
-    score_threshold: float = 0.5,
+    score_threshold: float = 0.001,
     progress_file: Any = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
     """
@@ -67,6 +67,8 @@ def run_evaluation(
             paths_batch = batch.get("image_paths", [""] * images.size(0))
 
             out = model(images)
+            if len(out) != len(images):
+                raise ValueError("Detector must return one prediction per image")
             for i in range(images.size(0)):
                 d = out[i]
                 boxes = d["boxes"]
@@ -94,7 +96,22 @@ def run_evaluation(
                     "boxes": b_boxes,
                     "labels": b_labels.long(),
                 })
-                image_paths.append(paths_batch[i] if i < len(paths_batch) else "")
+                image_path = paths_batch[i] if i < len(paths_batch) else ""
+                # LabelMe imageData samples can have image_path="" even though
+                # the source annotation JSON contains the embedded image.
+                if not image_path:
+                    dataset = loader.dataset
+                    sample_index = len(image_paths)
+                    if (
+                        hasattr(dataset, "samples")
+                        and hasattr(dataset, "data_root")
+                        and sample_index < len(dataset.samples)
+                    ):
+                        rel = str(dataset.samples[sample_index])
+                        if not rel.endswith(".json"):
+                            rel += ".json"
+                        image_path = str(Path(dataset.data_root) / rel)
+                image_paths.append(str(image_path) if image_path else "")
 
     # 诊断日志
     total_pred_boxes = sum(p["boxes"].numel() // 4 for p in preds)
@@ -134,8 +151,10 @@ def evaluate_checkpoint(
     *,
     batch_size: int = 16,
     num_workers: int = 8,
-    score_threshold: float = 0.5,
+    score_threshold: float | None = None,
     iou_thresholds: list[float] | None = None,
+    operating_score_threshold: float | None = None,
+    operating_iou_threshold: float | None = None,
     return_predictions: bool = False,
     progress_file: Any = None,
 ) -> dict[str, Any] | tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], list[str]]:
@@ -144,12 +163,48 @@ def evaluate_checkpoint(
     若 return_predictions=True，返回 (metrics, preds, gts, image_paths)。
     """
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    class_names = list(config.get("class_names", ["棉秆"]))
+    class_names = list(config.get("class_names") or [])
     num_classes = len(class_names)
+    if not class_names or len(set(class_names)) != num_classes:
+        raise ValueError("class_names must be non-empty and unique")
+    logger.info("Evaluation configuration: %d classes: %s", num_classes, class_names)
+    eval_cfg = config.get("eval") or {}
+    # Two independent thresholds: low floor for AP curves, separate deployment P/R.
+    score_threshold = float(
+        score_threshold if score_threshold is not None
+        else eval_cfg.get("ap_score_threshold", 0.001)
+    )
+    operating_score_threshold = float(
+        operating_score_threshold if operating_score_threshold is not None
+        else eval_cfg.get("operating_score_threshold", eval_cfg.get("score_threshold", max(0.25, score_threshold)))
+    )
+    operating_iou_threshold = float(
+        operating_iou_threshold if operating_iou_threshold is not None
+        else eval_cfg.get("operating_iou_threshold", 0.50)
+    )
+    if not 0 <= score_threshold <= 1 or not 0 <= operating_score_threshold <= 1 or not 0 < operating_iou_threshold <= 1:
+        raise ValueError("Invalid evaluation threshold")
+    if operating_score_threshold < score_threshold:
+        raise ValueError(
+            f"operating_score_threshold={operating_score_threshold} must be "
+            f">= AP score_threshold={score_threshold}"
+        )
+    logger.info(
+        "AP confidence floor=%.4f; P/R confidence threshold=%.4f; P/R IoU=%.2f",
+        score_threshold, operating_score_threshold, operating_iou_threshold,
+    )
     model_cfg = config.get("model", {})
     image_size = tuple(model_cfg.get("image_size", [640, 640]))
 
-    model = build_model(config, num_classes=num_classes)
+    # Torchvision selects its normalization layers based on pretrained_backbone.
+    # Ultralytics can build directly from YAML when a full checkpoint is available.
+    if model_cfg.get("name", "retinanet") not in ("retinanet", "fcos"):
+        model_cfg = {**model_cfg, "pretrained_backbone": False}
+    model = build_model({**config, "model": model_cfg}, num_classes=num_classes)
+    if hasattr(model, "conf_thres"):
+        model.conf_thres = score_threshold
+    if hasattr(getattr(model, "_model", None), "score_thresh"):
+        model._model.score_thresh = score_threshold
     load_checkpoint(checkpoint_path, model, device=device)
     model = model.to(device)
 
@@ -178,8 +233,11 @@ def evaluate_checkpoint(
         preds,
         gts,
         num_classes,
-        iou_thresholds=iou_thresholds or [0.5, 0.75],
+        iou_thresholds=iou_thresholds,
         class_names=class_names,
+        ap_score_threshold=score_threshold,
+        operating_score_threshold=operating_score_threshold,
+        operating_iou_threshold=operating_iou_threshold,
     )
     if return_predictions:
         return metrics, preds, gts, image_paths

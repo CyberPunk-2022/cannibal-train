@@ -163,18 +163,18 @@ const ModelCompare = {
             const d = await evalResp.json()
             evalMetrics = d.metrics || null
           }
-          if (!evalMetrics && task.eval_metrics?.test?.metrics) {
+          if (!evalMetrics && task.eval_metrics?.test?.metrics?.metrics_version === 2) {
             evalMetrics = task.eval_metrics.test.metrics
           }
           evalMetrics = evalMetrics || {}
 
           this.compareData.push({
             name: task.name,
-            mAP: (evalMetrics.mAP ?? 0).toFixed(4),
-            AP50: (evalMetrics.AP50 ?? 0).toFixed(4),
-            AP75: (evalMetrics.AP75 ?? 0).toFixed(4),
-            precision: (evalMetrics.precision ?? 0).toFixed(4),
-            recall: (evalMetrics.recall ?? 0).toFixed(4),
+            mAP: evalMetrics.mAP?.toFixed(4) ?? '--',
+            AP50: evalMetrics.AP50?.toFixed(4) ?? '--',
+            AP75: evalMetrics.AP75?.toFixed(4) ?? '--',
+            precision: evalMetrics.precision?.toFixed(4) ?? '--',
+            recall: evalMetrics.recall?.toFixed(4) ?? '--',
             epochs: task.current_epoch || task.total_epochs,
           })
 
@@ -199,7 +199,7 @@ const ModelCompare = {
       const obj = {}
       for (const c of perClass) {
         const name = c.class
-        if (!name) continue
+        if (!name || c.num_gt === 0) continue
         obj[name] = { AP50: c['AP0.5'] ?? c.AP50 ?? 0, 'AP0.5': c['AP0.5'] ?? c.AP50 ?? 0, 'AP0.75': c['AP0.75'] ?? c.AP75 ?? 0 }
       }
       return Object.keys(obj).length ? obj : null

@@ -121,15 +121,16 @@ const ConfigForm = {
       <el-divider content-position="left">评估参数</el-divider>
       <el-row :gutter="16">
         <el-col :span="12">
-          <el-form-item label="置信度阈值 (score_threshold)">
-            <el-input-number v-model="form.score_threshold" :min="0.01" :max="0.99" :step="0.01"
-                             :precision="2" style="width:100%" placeholder="评估时过滤低置信度框" />
+          <el-form-item label="精确率和召回率的置信度阈值">
+            <el-input-number v-model="form.score_threshold" :min="form.ap_score_threshold || 0" :max="0.99" :step="0.01"
+                             :precision="3" style="width:100%" />
           </el-form-item>
         </el-col>
         <el-col :span="12">
-          <div style="font-size:12px;color:#909399;line-height:1.6;padding-top:28px;">
-            用于测试/验证集评估，过低会拉低 Precision
-          </div>
+          <el-form-item label="AP 候选框置信度下限">
+            <el-input-number v-model="form.ap_score_threshold" :min="0" :max="form.score_threshold"
+                             :step="0.001" :precision="3" style="width:100%" />
+          </el-form-item>
         </el-col>
       </el-row>
     </el-form>
@@ -154,7 +155,8 @@ const ConfigForm = {
         early_stop_patience: 10,
         debug_train: false,
         cuda_launch_blocking: false,
-        score_threshold: 0.5,
+        score_threshold: 0.25,
+        ap_score_threshold: 0.001,
       }
     }
   },
@@ -182,6 +184,8 @@ const ConfigForm = {
           }
         }
         if (d.amp != null) this.form.amp = d.amp
+        this.form.ap_score_threshold = d.ap_score_threshold ?? 0.001
+        this.form.score_threshold = d.operating_score_threshold ?? 0.25
         this.form.name = cfg.name.toUpperCase() + ' 训练'
       }
     },
