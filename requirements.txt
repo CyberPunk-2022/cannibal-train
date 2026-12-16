@@ -1,5 +1,5 @@
-# cotton_cv — 依赖清单
-# 训练环境：conda env cotton，Python 3.13，PyTorch 已单独安装
+# Cannibal Train — 依赖清单
+# 根据运行平台选择合适的 PyTorch 和 torchvision 版本
 
 # ---- 核心训练 ----
 torch>=2.0.0

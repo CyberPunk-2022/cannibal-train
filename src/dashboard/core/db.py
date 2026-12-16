@@ -17,8 +17,8 @@ from typing import Any
 DASHBOARD_SQLITE_FILENAME = "dashboard.sqlite"
 
 DEFAULT_PROJECT_ID = "a00000000001"
-DEFAULT_PROJECT_NAME = "棉花异纤检测"
-DEFAULT_PROJECT_SLUG = "cotton"
+DEFAULT_PROJECT_NAME = "默认项目"
+DEFAULT_PROJECT_SLUG = "default"
 
 DASHBOARD_DB_LOCK = threading.Lock()
 
