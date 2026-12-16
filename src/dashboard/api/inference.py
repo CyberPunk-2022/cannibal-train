@@ -1,26 +1,25 @@
 """
 推理可视化路由：对指定任务的 best.pth 做一批推理，返回可视化图片。
 """
+
 from __future__ import annotations
 
 import base64
-import io
-import json
+import logging
 from pathlib import Path
 from typing import Any
 
 import cv2
-import numpy as np
-import yaml
 from fastapi import APIRouter, HTTPException, Query
 
 from src.dashboard.core.eval_lock import check_can_start_eval, set_eval_in_progress
 from src.dashboard.core.global_gpu_slot import release as gpu_release
 from src.dashboard.core.global_gpu_slot import try_acquire as gpu_try_acquire
-from src.evaluation import evaluate_checkpoint
-from src.utils import merge_config
+from src.evaluation import evaluate_checkpoint, draw_boxes_on_image
+from src.evaluation.visualize import read_image_for_visualization
 
 router = APIRouter(prefix="/api/inference", tags=["inference"])
+logger = logging.getLogger(__name__)
 
 _store = None
 _root: Path = Path(".")
@@ -35,7 +34,12 @@ def init(store: Any, project_root: str | Path, manager: Any = None) -> None:
 
 
 @router.get("/{task_id}")
-def get_predictions(task_id: str, max_images: int = Query(8, ge=1, le=50)) -> dict[str, Any]:
+def get_predictions(
+    task_id: str,
+    max_images: int = Query(8, ge=1, le=50),
+    conf_threshold: float | None = Query(None, ge=0.0, le=1.0),
+    max_predictions: int = Query(0, ge=0, le=300),
+) -> dict[str, Any]:
     """返回 base64 编码的预测可视化图片列表。"""
     task = _store.get_task(task_id)
     if task is None:
@@ -61,46 +65,112 @@ def get_predictions(task_id: str, max_images: int = Query(8, ge=1, le=50)) -> di
             nw = 8
         nw = max(0, min(nw, 64))
         metrics, preds, gts, image_paths = evaluate_checkpoint(
-            config, str(ckpt), split="test",
-            batch_size=4, num_workers=nw, return_predictions=True,
+            config,
+            str(ckpt),
+            split="test",
+            batch_size=4,
+            num_workers=nw,
+            return_predictions=True,
         )
 
+        if conf_threshold is None:
+            conf_threshold = metrics["operating_score_threshold"]
         class_names = list(config.get("class_names", []))
         results = []
         count = 0
+        total_pred = 0
+        shown_pred = 0
+        skipped_images = 0
+
         for i, (pred, gt, img_path) in enumerate(zip(preds, gts, image_paths)):
-            if pred["boxes"].numel() == 0 and gt["boxes"].numel() == 0:
-                continue
             if count >= max_images:
                 break
 
-            img = _load_image(img_path, config)
-            if img is None:
+            # Apply the operating-point threshold only to visualization,
+            # never to the AP computation performed by evaluate_checkpoint.
+            scores = pred["scores"]
+            keep = scores >= conf_threshold
+            selected_indices = keep.nonzero(as_tuple=False).reshape(-1)
+            selected_indices = selected_indices[scores[selected_indices].argsort(descending=True)]
+
+            # Optional DISPLAY ONLY top-K, never NMS. 0 = show all eligible.
+            if max_predictions:
+                selected_indices = selected_indices[:max_predictions]
+
+            display_pred = {
+                "boxes": pred["boxes"][selected_indices],
+                "labels": pred["labels"][selected_indices],
+                "scores": pred["scores"][selected_indices],
+            }
+
+            if display_pred["boxes"].numel() == 0 and gt["boxes"].numel() == 0:
                 continue
 
-            h, w = img.shape[:2]
-            for box, label, score in zip(
-                pred["boxes"].numpy(), pred["labels"].numpy(), pred["scores"].numpy()
-            ):
-                x1, y1, x2, y2 = (box * [w, h, w, h]).astype(int)
-                lbl = class_names[label] if label < len(class_names) else str(label)
-                cv2.rectangle(img, (x1, y1), (x2, y2), (0, 0, 255), 2)
-                cv2.putText(img, f"{lbl} {score:.2f}", (x1, y1 - 5),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 1)
+            try:
+                img = read_image_for_visualization(img_path)
+            except (OSError, ValueError, cv2.error):
+                skipped_images += 1
+                logger.warning("Inference visualization: image %d cannot be loaded from %r", i, img_path)
+                continue
 
-            for box, label in zip(gt["boxes"].numpy(), gt["labels"].numpy()):
-                x1, y1, x2, y2 = (box * [w, h, w, h]).astype(int)
-                lbl = class_names[label] if label < len(class_names) else str(label)
-                cv2.rectangle(img, (x1, y1), (x2, y2), (0, 255, 0), 2)
-                cv2.putText(img, f"GT:{lbl}", (x1, y2 + 15),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
+            rendered = draw_boxes_on_image(
+                img,
+                display_pred["boxes"],
+                display_pred["labels"].tolist(),
+                display_pred["scores"],
+                gt["boxes"],
+                gt["labels"].tolist(),
+                class_names=class_names,
+                thickness=1,
+                max_labels=22,
+            )
+            ok, buf = cv2.imencode(".jpg", rendered, [cv2.IMWRITE_JPEG_QUALITY, 90])
+            if not ok:
+                skipped_images += 1
+                logger.warning("Failed encoding visualization image %d: %r", i, img_path)
+                continue
 
-            _, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
-            b64 = base64.b64encode(buf.tobytes()).decode()
-            results.append({"image": b64, "path": img_path})
+            b64 = base64.b64encode(buf.tobytes()).decode("ascii")
+            results.append(
+                {
+                    "image": b64,
+                    "path": str(img_path),
+                    "prediction_count": int(display_pred["boxes"].shape[0]),
+                    "gt_count": int(gt["boxes"].shape[0]),
+                }
+            )
             count += 1
+            total_pred += int(pred["boxes"].shape[0])
+            shown_pred += int(display_pred["boxes"].shape[0])
 
-        return {"images": results, "metrics": metrics}
+        logger.info(
+            "Inference visualization: conf=%.3f, topk=%d, images=%d, "
+            "raw_candidates=%d, displayed_predictions=%d, skipped=%d",
+            conf_threshold,
+            max_predictions,
+            count,
+            total_pred,
+            shown_pred,
+            skipped_images,
+        )
+        if not results:
+            raise ValueError(
+                "没有可视化图片可返回。请检查数据集图像路径、LabelMe imageData "
+                "以及该任务的 run_config.yaml。"
+            )
+        return {
+            "images": results,
+            "metrics": metrics,
+            "visualization": {
+                "conf_threshold": float(conf_threshold),
+                "max_predictions": int(max_predictions),
+                "nms_applied": False,
+                "images_returned": count,
+                "raw_candidates_in_rendered_images": total_pred,
+                "displayed_predictions": shown_pred,
+                "skipped_images": skipped_images,
+            },
+        }
 
     except Exception as e:
         raise HTTPException(500, f"推理失败: {e}")
@@ -109,28 +179,3 @@ def get_predictions(task_id: str, max_images: int = Query(8, ge=1, le=50)) -> di
         gpu_release("inference")
         if _manager:
             _manager._start_next_queued()
-
-
-def _load_image(img_path: str, config: dict) -> Any:
-    """尝试从文件路径或 LabelMe JSON 中加载图片。"""
-    p = Path(img_path)
-    if p.suffix in (".jpg", ".png", ".bmp"):
-        img = cv2.imread(str(p))
-        if img is not None:
-            return img
-
-    json_path = p.with_suffix(".json") if p.suffix != ".json" else p
-    if not json_path.exists():
-        data_root = Path(config.get("data_root", "data"))
-        images_dir = config.get("images_dir", "images")
-        json_path = data_root / images_dir / (p.stem + ".json")
-
-    if json_path.exists():
-        with open(json_path, encoding="utf-8") as f:
-            data = json.load(f)
-        if "imageData" in data and data["imageData"]:
-            raw = base64.b64decode(data["imageData"])
-            arr = np.frombuffer(raw, dtype=np.uint8)
-            return cv2.imdecode(arr, cv2.IMREAD_COLOR)
-
-    return None

@@ -218,9 +218,13 @@ const TaskDetail = {
               <el-switch v-model="resumeForm.debug_train" />
             </el-tooltip>
           </el-form-item>
-          <el-form-item label="置信度阈值">
-            <el-input-number v-model="resumeForm.score_threshold" :min="0.01" :max="0.99" :step="0.01"
-                             :precision="2" style="width:100%" placeholder="用于后续评估" />
+          <el-form-item label="P/R 置信度阈值">
+            <el-input-number v-model="resumeForm.score_threshold" :min="resumeForm.ap_score_threshold || 0" :max="1"
+                             :step="0.01" :precision="3" style="width:100%" />
+          </el-form-item>
+          <el-form-item label="AP 置信度下限">
+            <el-input-number v-model="resumeForm.ap_score_threshold" :min="0" :max="resumeForm.score_threshold"
+                             :step="0.001" :precision="3" style="width:100%" />
           </el-form-item>
         </el-form>
         <template #footer>
@@ -250,7 +254,7 @@ const TaskDetail = {
               <el-descriptions-item label="Num Workers">{{ cfg.train?.num_workers ?? '-' }}</el-descriptions-item>
               <el-descriptions-item label="Pin Memory">{{ cfg.train?.pin_memory ? '是' : '否' }}</el-descriptions-item>
               <el-descriptions-item label="CUDA 同步">{{ (cfg.train?.cuda_launch_blocking !== false) ? '是 (CUDA_LAUNCH_BLOCKING=1)' : '否 (异步)' }}</el-descriptions-item>
-              <el-descriptions-item label="置信度阈值">{{ cfg.eval?.score_threshold ?? '0.5' }}</el-descriptions-item>
+              <el-descriptions-item label="P/R 置信度阈值">{{ cfg.eval?.operating_score_threshold ?? cfg.eval?.score_threshold ?? 0.25 }}</el-descriptions-item>
             </el-descriptions>
           </el-tab-pane>
           <el-tab-pane label="测试集评估" name="eval">
@@ -282,17 +286,24 @@ const TaskDetail = {
               </div>
               <div v-else-if="evalMetrics" class="eval-results">
                 <div class="eval-summary" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-                  <el-tag type="success">mAP: {{ (evalMetrics.mAP * 100).toFixed(2) }}%</el-tag>
+                  <el-tag type="success">mAP@50:95: {{ (evalMetrics.mAP * 100).toFixed(2) }}%</el-tag>
                   <el-tag type="success">AP50: {{ (evalMetrics.AP50 * 100).toFixed(2) }}%</el-tag>
                   <el-tag type="success">AP75: {{ (evalMetrics.AP75 * 100).toFixed(2) }}%</el-tag>
-                  <el-tag>Precision: {{ (evalMetrics.precision * 100).toFixed(2) }}%</el-tag>
-                  <el-tag>Recall: {{ (evalMetrics.recall * 100).toFixed(2) }}%</el-tag>
+                  <el-tag>Precision (conf={{ evalMetrics.operating_score_threshold ?? 0.25 }}, IoU={{ evalMetrics.operating_iou_threshold ?? 0.5 }}): {{ (evalMetrics.precision * 100).toFixed(2) }}%</el-tag>
+                  <el-tag>Recall (conf={{ evalMetrics.operating_score_threshold ?? 0.25 }}, IoU={{ evalMetrics.operating_iou_threshold ?? 0.5 }}): {{ (evalMetrics.recall * 100).toFixed(2) }}%</el-tag>
+                  <span v-if="evalMetrics.ap_score_threshold != null" style="font-size:12px;color:#909399;align-self:center;">AP 置信度下限 {{ evalMetrics.ap_score_threshold }}</span>
                 </div>
                 <el-table v-if="evalMetrics.per_class?.length" :data="evalMetrics.per_class" size="small" border>
                   <el-table-column prop="class" label="类别" width="120" />
+                  <el-table-column prop="num_gt" label="真实框数量" width="110">
+                    <template #default="{ row }">{{ row.num_gt ?? 0 }}</template>
+                  </el-table-column>
+                  <el-table-column prop="tp" label="检出" width="80" />
+                  <el-table-column prop="fp" label="误检" width="80" />
+                  <el-table-column prop="fn" label="漏检" width="80" />
                   <el-table-column v-for="col in perClassCols" :key="col" :label="col" width="100">
                     <template #default="{ row }">
-                      {{ (row[col] * 100).toFixed(2) }}%
+                      {{ row[col] == null ? '--' : (Number(row[col]) * 100).toFixed(2) + '%' }}
                     </template>
                   </el-table-column>
                 </el-table>
@@ -373,7 +384,8 @@ const TaskDetail = {
         early_stop_patience: 10,
         debug_train: false,
         cuda_launch_blocking: false,
-        score_threshold: 0.5,
+        score_threshold: 0.25,
+        ap_score_threshold: 0.001,
       },
       evalSplit: 'test',
       evalLoading: false,
@@ -426,7 +438,7 @@ const TaskDetail = {
     perClassCols() {
       const pc = this.evalMetrics?.per_class
       if (!pc?.length) return []
-      return Object.keys(pc[0]).filter(k => k !== 'class')
+      return Object.keys(pc[0]).filter(k => k.startsWith('AP'))
     },
   },
   async created() {
@@ -586,8 +598,9 @@ const TaskDetail = {
       this.resumeForm.early_stop_patience = patience || 10
       this.resumeForm.debug_train = !!t.train?.debug_train
       this.resumeForm.cuda_launch_blocking = t.train?.cuda_launch_blocking !== false
-      const fromTask = this.cfg.eval?.score_threshold
-      this.resumeForm.score_threshold = (typeof fromTask === 'number' && fromTask >= 0.1) ? fromTask : 0.5
+      const ev = this.cfg.eval || {}
+      this.resumeForm.ap_score_threshold = ev.ap_score_threshold ?? 0.001
+      this.resumeForm.score_threshold = ev.operating_score_threshold ?? ev.score_threshold ?? 0.25
       this.resumeVisible = true
     },
     async confirmResume() {
@@ -614,7 +627,10 @@ const TaskDetail = {
             model: {
               image_size: [f.image_height || 640, f.image_width || 640],
             },
-            eval: { score_threshold: f.score_threshold },
+            eval: {
+              ap_score_threshold: f.ap_score_threshold ?? 0.001,
+              operating_score_threshold: f.score_threshold ?? 0.25,
+            },
           },
         })
         const resp = await fetch('/api/tasks/' + this.task.id + '/resume', {
@@ -723,7 +739,7 @@ const TaskDetail = {
     },
     syncEvalFromTask() {
       const cached = this.task?.eval_metrics?.[this.evalSplit]
-      if (cached?.metrics) {
+      if (cached?.metrics?.metrics_version === 2) {
         this.evalMetrics = cached.metrics
         this.evalCached = true
         this.evalEvaluatedAt = cached.evaluated_at || null

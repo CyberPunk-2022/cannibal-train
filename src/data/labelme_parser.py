@@ -104,7 +104,9 @@ def load_labelme(
                 raise FileNotFoundError(f"Image not found: {image_path_raw} -> {image_path}")
         image_path_str = str(image_path)
     else:
-        image_path_str = ""  # 来自 imageData 时无路径
+        # Embedded imageData still has an actual source JSON path.
+        # Return it so visualization can reopen the embedded image.
+        image_path_str = str(json_path.resolve())
 
     boxes: list[list[float]] = []
     labels: list[int] = []

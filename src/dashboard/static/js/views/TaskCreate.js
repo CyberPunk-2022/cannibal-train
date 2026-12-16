@@ -94,7 +94,8 @@ const TaskCreate = {
         '  early_stop_patience: ' + (f.early_stop_enabled ? (f.early_stop_patience || 10) : '0  # 已关闭'),
         '',
         'eval:',
-        '  score_threshold: ' + (f.score_threshold ?? 0.5),
+        '  ap_score_threshold: ' + (f.ap_score_threshold ?? 0.001),
+        '  operating_score_threshold: ' + (f.score_threshold ?? 0.25),
         '',
         'optimizer:',
         '  name: "adamw"',
@@ -176,7 +177,8 @@ const TaskCreate = {
               image_size: [f.image_height || 640, f.image_width || 640],
             },
             eval: {
-              score_threshold: typeof f.score_threshold === 'number' ? f.score_threshold : 0.5,
+              ap_score_threshold: f.ap_score_threshold ?? 0.001,
+              operating_score_threshold: f.score_threshold ?? 0.25,
             },
           }
         }

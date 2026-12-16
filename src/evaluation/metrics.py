@@ -1,7 +1,10 @@
+"""Detection AP and fixed-operating-point Precision/Recall.
+
+Input boxes: per-image xyxy, predictions and GT in the SAME coordinate system.
+Labels: 0-based class IDs. AP is based on confidence-ranked predictions, while
+Precision/Recall is measured at a separate, explicit operating confidence threshold.
 """
-目标检测评估指标：mAP、AP50、AP75、各类 AP、Precision/Recall。
-与训练/验证共用同一套逻辑，输入为预测与 GT 的列表（每图一组）。
-"""
+
 from __future__ import annotations
 
 from typing import Any
@@ -11,75 +14,70 @@ import torch
 from torchvision.ops import box_iou
 
 
-def _boxes_to_tensor(boxes: list[torch.Tensor] | torch.Tensor) -> torch.Tensor:
-    """将 list of (N,4) 或 (N,4) 合并为 (total, 4)，空则 (0,4)。"""
-    if isinstance(boxes, torch.Tensor):
-        return boxes if boxes.dim() == 2 else boxes.unsqueeze(0)
-    if not boxes:
-        return torch.zeros(0, 4, dtype=torch.float32)
-    return torch.cat([b.view(-1, 4) for b in boxes], dim=0)
+def _ap_101(tp: np.ndarray, fp: np.ndarray, num_gt: int) -> float:
+    """101-point interpolated average precision, including recall endpoints."""
+    if num_gt == 0 or len(tp) == 0:
+        return 0.0
+    cumulative_tp = np.cumsum(tp, dtype=np.float64)
+    cumulative_fp = np.cumsum(fp, dtype=np.float64)
+    recall = cumulative_tp / float(num_gt)
+    precision = cumulative_tp / np.maximum(cumulative_tp + cumulative_fp, 1e-12)
+
+    recall = np.concatenate(([0.0], recall, [1.0]))
+    precision = np.concatenate(([0.0], precision, [0.0]))
+    precision = np.maximum.accumulate(precision[::-1])[::-1]
+    levels = np.linspace(0.0, 1.0, 101)
+    return float(np.mean([precision[recall >= r].max() for r in levels]))
 
 
-def _compute_ap_one_class(
-    pred_boxes: torch.Tensor,
-    pred_scores: torch.Tensor,
-    gt_boxes: torch.Tensor,
+def _match_one_class(
+    preds: list[dict[str, Any]],
+    gts: list[dict[str, Any]],
+    class_id: int,
     iou_threshold: float,
-    num_gt: int,
-) -> tuple[float, float, float]:
+    score_threshold: float,
+) -> tuple[float, int, int, int]:
+    """One-to-one matching inside each image, globally ordered by confidence.
+
+    Returns (AP, TP, FP, GT count). FP is counted even when class has no GT.
     """
-    单类别 AP（及 P/R）：pred 与 gt 均为该类的 (N,4) xyxy、同尺度。
-    返回 (AP, precision, recall)；若无 GT 则 recall=1，AP 按约定取 0 或 1。
-    """
-    if num_gt == 0:
-        if pred_boxes.numel() == 0:
-            return 1.0, 1.0, 1.0
-        return 0.0, 0.0, 1.0
-    if pred_boxes.numel() == 0:
-        return 0.0, 0.0, 0.0
+    gt_data = []
+    candidates = []
+    gt_count = 0
 
-    # 按分数降序
-    order = pred_scores.argsort(descending=True)
-    pred_boxes = pred_boxes[order]
-    pred_scores = pred_scores[order]
+    for image_index, (pred, gt) in enumerate(zip(preds, gts)):
+        g_labels = torch.as_tensor(gt["labels"], dtype=torch.int64).reshape(-1).cpu()
+        g_boxes = torch.as_tensor(gt["boxes"], dtype=torch.float32).reshape(-1, 4).cpu()
+        p_labels = torch.as_tensor(pred["labels"], dtype=torch.int64).reshape(-1).cpu()
+        p_boxes = torch.as_tensor(pred["boxes"], dtype=torch.float32).reshape(-1, 4).cpu()
+        p_scores = torch.as_tensor(pred["scores"], dtype=torch.float32).reshape(-1).cpu()
 
-    is_tp = torch.zeros(pred_boxes.size(0), dtype=torch.bool, device=pred_boxes.device)
-    gt_matched = torch.zeros(gt_boxes.size(0), dtype=torch.bool, device=gt_boxes.device)
-    ious = box_iou(pred_boxes, gt_boxes)  # (P, G)
+        g_class = g_boxes[g_labels == class_id]
+        selected = (p_labels == class_id) & (p_scores >= score_threshold)
+        gt_count += len(g_class)
+        scores = p_scores[selected]
+        overlaps = box_iou(p_boxes[selected], g_class).detach().numpy()
+        gt_data.append(np.zeros(len(g_class), dtype=bool))
+        candidates.extend((score, image_index, row) for score, row in zip(scores.tolist(), overlaps))
 
-    for i in range(pred_boxes.size(0)):
-        if gt_matched.all():
-            break
-        iou_row = ious[i]
-        max_iou, max_j = iou_row.max(dim=0)
-        if max_iou >= iou_threshold:
-            if not gt_matched[max_j]:
-                is_tp[i] = True
-                gt_matched[max_j] = True
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    tp = np.zeros(len(candidates), dtype=np.float64)
+    fp = np.zeros(len(candidates), dtype=np.float64)
 
-    tp_cum = is_tp.cumsum(0).float()
-    fp_cum = (1 - is_tp.float()).cumsum(0)
-    precision = tp_cum / (tp_cum + fp_cum).clamp(min=1e-6)
-    recall = tp_cum / num_gt
-    # AP = 面积 under P-R（梯形近似）
-    ap = _area_under_pr(precision.cpu().numpy(), recall.cpu().numpy())
-    final_p = precision[-1].item() if len(precision) else 0.0
-    final_r = recall[-1].item() if len(recall) else 0.0
-    return ap, final_p, final_r
+    for index, (_, image_index, overlap) in enumerate(candidates):
+        matched = gt_data[image_index]
+        if matched.all():
+            fp[index] = 1.0
+            continue
+        overlap[matched] = -1.0
+        gt_index = overlap.argmax()
+        if overlap[gt_index] >= iou_threshold:
+            tp[index] = 1.0
+            matched[gt_index] = True
+        else:
+            fp[index] = 1.0
 
-
-def _area_under_pr(p: list[float] | list[int], r: list[float] | list[int]) -> float:
-    """P、R 为单调的数组（通常 R 升序），求 PR 曲线下面积。"""
-    p_arr = np.asarray(p, dtype=np.float64)
-    r_arr = np.asarray(r, dtype=np.float64)
-    if len(p_arr) < 2:
-        return float(p_arr[0]) if len(p_arr) == 1 else 0.0
-    # 按 recall 升序后，用梯形公式
-    idx = np.argsort(r_arr)
-    r_arr = r_arr[idx]
-    p_arr = p_arr[idx]
-    _trapz = getattr(np, "trapezoid", None) or np.trapz
-    return float(_trapz(p_arr, r_arr))
+    return _ap_101(tp, fp, gt_count), int(tp.sum()), int(fp.sum()), gt_count
 
 
 def compute_detection_metrics(
@@ -88,94 +86,117 @@ def compute_detection_metrics(
     num_classes: int,
     iou_thresholds: list[float] | None = None,
     class_names: list[str] | None = None,
+    *,
+    operating_score_threshold: float = 0.25,
+    operating_iou_threshold: float = 0.50,
+    ap_score_threshold: float = 0.001,
 ) -> dict[str, Any]:
+    """Compute macro AP and micro operating-point Precision/Recall.
+
+    AP: 101-point interpolated AP per class, then macro-average classes with GT.
+        Default mAP = mean AP over IoU 0.50:0.95, step 0.05.
+    P/R: micro TP/(TP+FP) and TP/(TP+FN), at operating_score_threshold and
+        operating_iou_threshold; false positives count even for GT-absent classes.
     """
-    计算检测指标。
-    preds / gts: 每项为 {"boxes": (N,4) xyxy 同尺度, "labels": (N,) 0-indexed}，可含 "scores": (N,)。
-    所有 box 需同一尺度（如归一化 0~1 或像素），保证 IoU 一致即可。
-    iou_thresholds: 如 [0.5, 0.75] 得到 AP50、AP75；mAP 为这些阈值的平均。
-    """
-    if iou_thresholds is None:
-        iou_thresholds = [0.5, 0.75]
+    if len(preds) != len(gts):
+        raise ValueError(f"Prediction/GT image count differs: {len(preds)} vs {len(gts)}")
+    if num_classes < 1:
+        raise ValueError("num_classes must be positive")
     if class_names is None:
         class_names = [str(i) for i in range(num_classes)]
-
-    # 按类别汇总 pred / gt
-    per_class_pred: list[list[tuple[torch.Tensor, torch.Tensor]]] = [[] for _ in range(num_classes)]
-    per_class_gt: list[list[torch.Tensor]] = [[] for _ in range(num_classes)]
-
-    for pred, gt in zip(preds, gts):
-        p_boxes = pred["boxes"]
-        p_labels = pred["labels"]
-        p_scores = pred.get("scores")
-        if p_scores is None and p_boxes.numel() > 0:
-            p_scores = torch.ones(p_boxes.size(0), device=p_boxes.device)
-        g_boxes = gt["boxes"]
-        g_labels = gt["labels"]
-        for c in range(num_classes):
-            pm = p_labels == c
-            if pm.any():
-                per_class_pred[c].append((p_boxes[pm], p_scores[pm] if p_scores is not None else torch.ones(pm.sum(), device=p_boxes.device)))
-            gm = g_labels == c
-            if gm.any():
-                per_class_gt[c].append(g_boxes[gm])
-    for c in range(num_classes):
-        if not per_class_gt[c]:
-            per_class_pred[c] = []
-
-    results: dict[str, Any] = {
-        "per_class": [],
-        "AP50": 0.0,
-        "AP75": 0.0,
-        "mAP": 0.0,
-        "precision": 0.0,
-        "recall": 0.0,
-    }
-    aps_by_iou: dict[float, list[float]] = {iou: [] for iou in iou_thresholds}
-
-    for c in range(num_classes):
-        pred_list = per_class_pred[c]
-        gt_list = per_class_gt[c]
-        num_gt = sum(g.size(0) for g in gt_list)
-        all_p_boxes = _boxes_to_tensor([p[0] for p in pred_list])
-        all_p_scores = torch.cat([p[1] for p in pred_list], dim=0) if pred_list else torch.zeros(0)
-        all_g_boxes = _boxes_to_tensor(gt_list)
-
-        class_ap: dict[str, float] = {"class": class_names[c] if c < len(class_names) else str(c)}
-        for iou in iou_thresholds:
-            ap, prec, rec = _compute_ap_one_class(
-                all_p_boxes, all_p_scores, all_g_boxes, iou, num_gt,
-            )
-            class_ap[f"AP{iou}"] = ap
-            aps_by_iou[iou].append(ap)
-        results["per_class"].append(class_ap)
-
-    for iou in iou_thresholds:
-        vals = [x for x in aps_by_iou[iou] if x is not None]
-        mean_ap = sum(vals) / len(vals) if vals else 0.0
-        results[f"AP{iou}"] = mean_ap
-        if iou == 0.5:
-            results["AP50"] = mean_ap
-        if iou == 0.75:
-            results["AP75"] = mean_ap
-    results["mAP"] = sum(results[f"AP{iou}"] for iou in iou_thresholds) / len(iou_thresholds) if iou_thresholds else 0.0
-
-    # 整体 P/R：对所有类别汇总 TP/FP/FN 再算（简化：用 AP50 对应类的平均 P/R）
-    all_prec = []
-    all_rec = []
-    for c in range(num_classes):
-        pred_list = per_class_pred[c]
-        gt_list = per_class_gt[c]
-        num_gt = sum(g.size(0) for g in gt_list)
-        all_p_boxes = _boxes_to_tensor([p[0] for p in pred_list])
-        all_p_scores = torch.cat([p[1] for p in pred_list], dim=0) if pred_list else torch.zeros(0)
-        all_g_boxes = _boxes_to_tensor(gt_list)
-        _, prec, rec = _compute_ap_one_class(
-            all_p_boxes, all_p_scores, all_g_boxes, 0.5, num_gt,
+    if len(class_names) != num_classes:
+        raise ValueError("class_names length must match num_classes")
+    if iou_thresholds is None:
+        iou_thresholds = [round(0.50 + 0.05 * i, 2) for i in range(10)]
+    if len(set(iou_thresholds)) != len(iou_thresholds):
+        raise ValueError("Duplicate IoU thresholds")
+    if not iou_thresholds or any(not 0 < float(x) <= 1 for x in iou_thresholds):
+        raise ValueError("iou_thresholds must be nonempty with values in (0, 1]")
+    iou_thresholds = [float(x) for x in iou_thresholds]
+    if not (
+        0 <= ap_score_threshold <= 1
+        and 0 <= operating_score_threshold <= 1
+        and 0 < operating_iou_threshold <= 1
+    ):
+        raise ValueError("Score thresholds must be in [0,1] and IoU in (0,1]")
+    if operating_score_threshold < ap_score_threshold:
+        raise ValueError(
+            "operating_score_threshold must be >= ap_score_threshold, "
+            "otherwise the inference-stage filter discards needed candidates"
         )
-        all_prec.append(prec)
-        all_rec.append(rec)
-    results["precision"] = sum(all_prec) / len(all_prec) if all_prec else 0.0
-    results["recall"] = sum(all_rec) / len(all_rec) if all_rec else 0.0
 
-    return results
+    for group_name, rows in (("Prediction", preds), ("GT", gts)):
+        for image_index, row in enumerate(rows):
+            labels = torch.as_tensor(row["labels"], dtype=torch.int64).reshape(-1)
+            boxes = torch.as_tensor(row["boxes"], dtype=torch.float32).reshape(-1, 4)
+            if boxes.size(0) != labels.numel():
+                raise ValueError(f"{group_name} image {image_index}: boxes/labels count differs")
+            if labels.numel() and ((labels < 0).any() or (labels >= num_classes).any()):
+                raise ValueError(
+                    f"{group_name} image {image_index}: invalid class labels {labels.unique().tolist()}"
+                )
+            if not torch.isfinite(boxes).all():
+                raise ValueError(f"{group_name} image {image_index}: non-finite boxes")
+            if group_name == "Prediction":
+                scores = torch.as_tensor(row["scores"], dtype=torch.float32).reshape(-1)
+                if scores.numel() != labels.numel() or not torch.isfinite(scores).all():
+                    raise ValueError(f"Prediction image {image_index}: invalid scores")
+
+    per_class: list[dict[str, Any]] = []
+    average_by_iou = {t: [] for t in iou_thresholds}
+    num_classes_with_gt = 0
+
+    for class_id in range(num_classes):
+        class_result = {"class": class_names[class_id]}
+        for iou in iou_thresholds:
+            ap, _, _, num_gt = _match_one_class(preds, gts, class_id, iou, ap_score_threshold)
+            class_result[f"AP{iou}"] = ap if num_gt else None
+            if num_gt:
+                average_by_iou[iou].append(ap)
+            if abs(iou - 0.50) < 1e-9:
+                class_result["num_gt"] = num_gt
+        # Also ensure num_gt exists for custom IoU lists without 0.50
+        if "num_gt" not in class_result:
+            class_result["num_gt"] = sum(
+                int((torch.as_tensor(gt["labels"]) == class_id).sum()) for gt in gts
+            )
+        if class_result["num_gt"]:
+            num_classes_with_gt += 1
+        per_class.append(class_result)
+
+    # Separate pass at ONE operating threshold; never reuse AP's final precision.
+    tp_sum = fp_sum = gt_sum = 0
+    for class_id in range(num_classes):
+        _, tp, fp, gt_count = _match_one_class(
+            preds,
+            gts,
+            class_id,
+            operating_iou_threshold,
+            operating_score_threshold,
+        )
+        per_class[class_id].update(tp=tp, fp=fp, fn=gt_count - tp)
+        tp_sum += tp
+        fp_sum += fp
+        gt_sum += gt_count
+    fn_sum = gt_sum - tp_sum
+
+    output: dict[str, Any] = {
+        "metrics_version": 2,
+        "per_class": per_class,
+        "num_classes_with_gt": num_classes_with_gt,
+        "ap_score_threshold": float(ap_score_threshold),
+        "operating_score_threshold": float(operating_score_threshold),
+        "operating_iou_threshold": float(operating_iou_threshold),
+        "iou_thresholds": iou_thresholds,
+        "tp": int(tp_sum),
+        "fp": int(fp_sum),
+        "fn": int(fn_sum),
+        "precision": tp_sum / (tp_sum + fp_sum) if (tp_sum + fp_sum) else 0.0,
+        "recall": tp_sum / gt_sum if gt_sum else 0.0,
+    }
+    for iou, values in average_by_iou.items():
+        output[f"AP{iou}"] = float(np.mean(values)) if values else 0.0
+    output["AP50"] = output.get("AP0.5", 0.0)
+    output["AP75"] = output.get("AP0.75", 0.0)
+    output["mAP"] = float(np.mean([output[f"AP{iou}"] for iou in iou_thresholds]))
+    return output

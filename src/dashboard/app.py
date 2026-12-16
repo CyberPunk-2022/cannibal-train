@@ -4,7 +4,6 @@ FastAPI 应用入口：组装路由、初始化核心服务、挂载静态文件
 from __future__ import annotations
 
 import logging
-import os
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -137,6 +136,7 @@ def create_app(project_root: str | Path, data_dir: str | Path | None = None) -> 
                     train = cfg.get("train", {})
                     opt = cfg.get("optimizer", {})
                     mdl = cfg.get("model", {})
+                    ev = cfg.get("eval") or {}
                     item["defaults"] = {
                         "epochs": train.get("epochs", 50),
                         "batch_size": train.get("batch_size", 16),
@@ -145,6 +145,8 @@ def create_app(project_root: str | Path, data_dir: str | Path | None = None) -> 
                         "weight_decay": str(opt.get("weight_decay", 1e-4)),
                         "image_size": mdl.get("image_size", [640, 640]),
                         "amp": train.get("amp", True),
+                        "ap_score_threshold": ev.get("ap_score_threshold", 0.001),
+                        "operating_score_threshold": ev.get("operating_score_threshold", ev.get("score_threshold", 0.25)),
                     }
                 except Exception:
                     item["defaults"] = {}
