@@ -352,12 +352,47 @@ def _migrate_legacy_json(data_dir: Path, db_path: Path) -> None:
                 except OSError:
                     pass
 
-    alerts_jsonl = data_dir / "alerts.jsonl"
-    if alerts_jsonl.is_file():
-        try:
-            alerts_jsonl.unlink()
-        except OSError:
-            pass
+    legacy = data_dir / "alerts.jsonl"
+    if legacy.is_file():
+        _import_legacy_alerts(legacy, db_path)
+
+
+def _import_legacy_alerts(source: Path, db_path: Path) -> None:
+    """Import once, retaining even malformed records in the original backup."""
+    from .alert_registry import LEGACY_SLUG_TO_ID
+
+    try:
+        with source.open("rb") as stream, _connect(db_path) as conn:
+            cur = conn.cursor()
+            ids = {row[0] for row in cur.execute("SELECT record_id FROM alerts")}
+            for index, line in enumerate(stream):
+                try:
+                    record = json.loads(line)
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    continue
+                if not isinstance(record, dict) or "code" not in record:
+                    continue
+                record_id = str(record.get("id") or "").strip()
+                if not record_id:
+                    # Stable across retries if shutdown interrupted the rename.
+                    record_id = uuid.uuid5(uuid.NAMESPACE_URL, f"alerts.jsonl/{index}/{line!r}").hex
+                if record_id in ids:
+                    continue
+                record["id"] = record_id
+                code = record["code"]
+                if isinstance(code, str) and not code.isdigit():
+                    record.setdefault("code_slug", code)
+                    record["code"] = LEGACY_SLUG_TO_ID.get(code, 0)
+                _insert_alert_row(cur, record)
+                ids.add(record_id)
+        # Only archive after the transaction commits. Do not overwrite an older backup.
+        backup = source.with_suffix(".jsonl.bak")
+        if backup.exists():
+            backup = source.with_name(f"{source.name}.{uuid.uuid4().hex[:8]}.bak")
+        source.rename(backup)
+    except OSError:
+        # Read-only directories can leave the source in place. Record IDs prevent duplicates.
+        return
 
 
 def _slugify(name: str) -> str:
@@ -680,14 +715,7 @@ def _alert_row_to_record(row: sqlite3.Row) -> dict[str, Any]:
     return rec
 
 
-def alerts_insert_record(
-    data_dir: str | Path,
-    record: dict[str, Any],
-    *,
-    max_keep: int,
-) -> None:
-    db_path = dashboard_db_path(data_dir)
-    db_path.parent.mkdir(parents=True, exist_ok=True)
+def _insert_alert_row(cur: sqlite3.Cursor, record: dict[str, Any]) -> None:
     record_id = str(record.get("id", "")).strip() or uuid.uuid4().hex[:16]
     ts = record.get("ts") if isinstance(record.get("ts"), str) else None
     code_raw = record.get("code", 0)
@@ -720,30 +748,41 @@ def alerts_insert_record(
     proj_id_s = str(proj_id) if proj_id else None
     pn = record.get("project_name")
     project_name = pn if isinstance(pn, str) else None
+    cur.execute(
+        """
+        INSERT INTO alerts (
+            record_id, ts, code, code_slug, task_id, task_name, pid, detail_json,
+            project_id, project_name
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            record_id,
+            ts,
+            code_i,
+            code_slug,
+            task_id_s,
+            task_name,
+            pid_i,
+            detail_json,
+            proj_id_s,
+            project_name,
+        ),
+    )
+
+
+def alerts_insert_record(
+    data_dir: str | Path,
+    record: dict[str, Any],
+    *,
+    max_keep: int,
+) -> None:
+    db_path = dashboard_db_path(data_dir)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
     with DASHBOARD_DB_LOCK:
         with _connect(db_path) as conn:
             cur = conn.cursor()
             _ensure_schema(cur)
-            cur.execute(
-                """
-                INSERT INTO alerts (
-                    record_id, ts, code, code_slug, task_id, task_name, pid, detail_json,
-                    project_id, project_name
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    record_id,
-                    ts,
-                    code_i,
-                    code_slug,
-                    task_id_s,
-                    task_name,
-                    pid_i,
-                    detail_json,
-                    proj_id_s,
-                    project_name,
-                ),
-            )
+            _insert_alert_row(cur, record)
             conn.commit()
             cur.execute("SELECT COUNT(*) FROM alerts")
             total = cur.fetchone()[0]

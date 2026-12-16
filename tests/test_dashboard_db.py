@@ -1,8 +1,8 @@
+import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 
-from src.dashboard.core.db import DEFAULT_PROJECT_ID, TaskStore
+from src.dashboard.core.db import DEFAULT_PROJECT_ID, TaskStore, alerts_fetch_recent
 
 
 class DashboardSeedTest(unittest.TestCase):
@@ -32,3 +32,22 @@ class DashboardSeedTest(unittest.TestCase):
         project, = reopened.list_projects()
         self.assertEqual((project["name"], project["slug"]), ("User project", "custom"))
         self.assertEqual(reopened.get_task(task["id"])["project_id"], project["id"])
+
+    def test_legacy_alerts_are_imported_once_and_backed_up_verbatim(self):
+        folder = self.root / "dashboard"
+        folder.mkdir()
+        source = folder / "alerts.jsonl"
+        content = (
+            b'{"id":"abc","code":"TRN_GPU_IDLE","pid":42}\n'
+            b'{"code":1002,"detail":{"count":2}}\n'
+            b'{"partial":'
+        )
+        for _ in range(2):
+            source.write_bytes(content)
+            self.open_store()
+            self.assertEqual((folder / "alerts.jsonl.bak").read_bytes(), content)
+            rows = alerts_fetch_recent(folder, limit=10, max_scan=10)
+            self.assertEqual([row["code"] for row in rows], [1002, 1001])
+            self.assertEqual(rows[0]["detail"], {"count": 2})
+            self.assertEqual(rows[1]["pid"], 42)
+            self.assertEqual(rows[1]["code_slug"], "TRN_GPU_IDLE")
