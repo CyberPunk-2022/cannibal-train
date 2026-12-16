@@ -167,8 +167,16 @@ python scripts/export_compare.py --split test --output output/compare.md --pairs
 - **Early stopping**, augmentation toggles
 - **Inference visualization**, **model compare** (tables, loss curves, radar charts, …)
 - **Themes**: light / dark / system
-- **Dashboard restart**: reconciles task state; delete task can remove output; stop kills the process tree on Windows
+- **Dashboard restart** recovers running tasks. Stop and delete requests preserve the task if the dashboard cannot verify the worker or confirm its exit.
 - **Alerts** such as `TRN_GPU_IDLE`, `TRN_RESIDUAL_TRAIN`—see the table below
+
+### Queuing and reproducibility
+
+- Run one dashboard process with a single web worker per GPU. Submitted jobs enter a SQLite queue. Training, evaluation and inference share a GPU slot. The next job starts when the slot becomes available.
+- Each dashboard run snapshots existing split lists in its own `splits/` directory at creation or, if the lists do not exist yet, at launch. Before a project re-split, legacy runs still using the shared lists receive copies of the current lists. Lists overwritten before the upgrade cannot be reconstructed. Keep images and annotations unchanged because runs still share those files.
+- Resuming copies the parent's `best.pth`, falling back to `last.pth` if needed. A child can start independently and retain the inherited best checkpoint when validation loss never improves.
+- Evaluation checks the split list, classes, model and evaluation settings, and checkpoint name, size and modification time before reusing metrics. Older results remain visible as historical records. The comparison view flags differing test lists.
+- Upgrades import valid records from legacy `alerts.jsonl` files into SQLite and retain the original files as `.bak` backups.
 
 ### GPU alert configuration and codes
 
@@ -220,11 +228,14 @@ python scripts/dashboard.py
 
 Default **8003**: `http://127.0.0.1:8003`. Use `--port` / `--host` to change binding. Ctrl+C is a normal shutdown.
 
+For development, install test dependencies with `python -m pip install -r requirements-dev.txt` and run `python -m unittest discover -s tests -v`.
+
 ### Dashboard code layout
 
-- `src/dashboard/app.py`: FastAPI app, static index, task reconciliation
+- `src/dashboard/app.py`: FastAPI app and static index
 - `src/dashboard/api/`: tasks, projects, metrics, WebSocket, inference, eval, alerts, …
 - `src/dashboard/core/db.py`: SQLite
+- `src/dashboard/core/run_artifacts.py` handles split snapshots, checkpoint selection and evaluation keys.
 - `src/dashboard/core/manager.py`: training subprocess + queue
 - `src/dashboard/core/monitor.py`: metrics tail + push
 - `src/dashboard/core/dataset_service.py`: class scan + splits

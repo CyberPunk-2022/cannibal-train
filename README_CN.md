@@ -167,8 +167,16 @@ python scripts/export_compare.py --split test --output output/compare.md --pairs
 - **Early Stopping**、数据增强开关
 - **预测可视化**、**模型对比**（表格 + Loss + 雷达图等）
 - **主题**：浅色 / 深色 / 跟随系统
-- **看板重启**：恢复任务状态；删除任务可清理输出目录；停止训练会终止进程树（Windows）
+- **看板重启**后会恢复任务状态。停止或删除运行中的任务时，看板会核对进程和任务配置。无法确认进程身份或退出状态时，会保留任务并显示错误。
 - **GPU 利用率告警**（`TRN_GPU_IDLE`）、**残留训练进程**（`TRN_RESIDUAL_TRAIN`）等：见下文配置表
+
+### 任务排队与实验复现
+
+- 每张卡使用一个看板进程和一个 Web worker。提交的任务先进入 SQLite 队列，训练、评估和推理共用一个 GPU 槽位。占用结束后，调度器自动启动队首任务。
+- 看板在创建任务时把已有划分清单保存到任务目录下的 `splits/`。尚未划分的任务在启动时读取清单。重新划分项目前，看板会为仍引用共享清单的旧任务保留现有版本。升级前已被覆盖的清单无法自动还原。图片和标注仍由项目共享，请保留原始文件。
+- 续训会复制父任务的 `best.pth`，缺失时使用 `last.pth`。新任务可以独立启动。若续训未刷新最佳验证损失，已有的最佳权重仍可用于评估。
+- 评估缓存会校验划分清单、类别、模型、评估设置以及权重文件的名称、大小和修改时间。旧缓存只作为历史记录展示。对比页会提示测试清单差异。
+- 升级时，旧版 `alerts.jsonl` 中的有效告警会导入 SQLite，原文件保留为 `.bak` 备份。
 
 ### GPU 告警配置与告警码
 
@@ -220,12 +228,15 @@ python scripts/dashboard.py
 
 默认 **8003**：`http://127.0.0.1:8003`。`--port` / `--host` 可改监听。Ctrl+C 正常退出。
 
+在开发环境运行 `python -m pip install -r requirements-dev.txt` 安装测试依赖，再运行 `python -m unittest discover -s tests -v`。
+
 ### 代码结构（看板）
 
-- `src/dashboard/app.py`：FastAPI 入口、静态页、任务恢复
+- `src/dashboard/app.py`：FastAPI 入口与静态页
 - `src/dashboard/api/`：任务、项目、指标、WebSocket、推理、评估、告警等
 - `src/dashboard/core/db.py`：SQLite
-- `src/dashboard/core/manager.py`：训练子进程与队列
+- `src/dashboard/core/manager.py`：训练子进程、队列与任务恢复
+- `src/dashboard/core/run_artifacts.py` 管理划分清单、权重选择和评估缓存校验
 - `src/dashboard/core/monitor.py`：指标轮询与推送
 - `src/dashboard/core/dataset_service.py`：扫类与划分
 - `src/dashboard/core/hf_import/`：Hugging Face Hub 导入（一期：detection → LabelMe）
