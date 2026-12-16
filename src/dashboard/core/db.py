@@ -569,6 +569,8 @@ class TaskStore:
         config: dict[str, Any],
         model_config_path: str,
         output_dir: str,
+        resume_from: str | None = None,
+        current_epoch: int = 0,
     ) -> dict[str, Any]:
         task: dict[str, Any] = {
             "id": uuid.uuid4().hex[:12],
@@ -584,11 +586,11 @@ class TaskStore:
             "started_at": None,
             "finished_at": None,
             "pid": None,
-            "current_epoch": 0,
+            "current_epoch": current_epoch,
             "total_epochs": config.get("train", {}).get("epochs", 50),
             "eval_metrics": None,
             "queue_order": 0,
-            "resume_from": None,
+            "resume_from": resume_from,
         }
         cols = _task_to_columns(task)
         with DASHBOARD_DB_LOCK:

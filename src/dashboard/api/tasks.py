@@ -19,14 +19,21 @@ import yaml
 from fastapi import APIRouter, Body, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from src.evaluation import evaluate_checkpoint
+from src.utils import merge_config
+
 from ..core.dataset_service import build_data_config_dict
 from ..core.eval_lock import check_can_start_eval
 from ..core.global_gpu_slot import release as gpu_release
 from ..core.global_gpu_slot import try_acquire as gpu_try_acquire
-from ..core.scenario_registry import assert_detection
 from ..core.manager import TaskConflict
-from src.evaluation import evaluate_checkpoint
-from src.utils import merge_config
+from ..core.run_artifacts import (
+    checkpoint_for,
+    evaluation_key,
+    snapshot_splits,
+    split_lock,
+)
+from ..core.scenario_registry import assert_detection
 
 router = APIRouter(prefix="/api/tasks", tags=["tasks"])
 
@@ -67,7 +74,74 @@ def get_task(task_id: str) -> dict[str, Any]:
     t = _store.get_task(task_id)
     if t is None:
         raise HTTPException(404, "任务不存在")
+    # The detail page reads cached metrics directly, without an /eval call.
+    if t.get("eval_metrics"):
+        valid = {}
+        for split, record in t["eval_metrics"].items():
+            if split not in ("val", "test") or not isinstance(record, dict):
+                continue
+            if not record.get("input_key"):
+                # Historical metrics are still viewable, but cannot satisfy a fresh evaluation.
+                valid[split] = {**record, "historical": True}
+                continue
+            try:
+                key = evaluation_key(_manager.root, t["config"], checkpoint_for(t), split)
+            except (OSError, ValueError):
+                continue
+            if record.get("input_key") == key:
+                valid[split] = record
+        t["eval_metrics"] = valid
     return t
+
+
+def _ended_task(task_id: str) -> dict[str, Any]:
+    with split_lock:
+        task = _store.get_task(task_id)
+        if task is None:
+            raise HTTPException(404, "任务不存在")
+        if task["status"] not in ("completed", "stopped", "failed"):
+            raise HTTPException(400, "仅支持对已结束的任务进行此操作")
+        if not task["config"].get("split_hashes"):
+            pinned = snapshot_splits(_manager.root, task["config"], task["output_dir"])
+            if pinned is not task["config"]:
+                task = _store.update_task(task_id, config=pinned)
+                if task is None:
+                    raise HTTPException(404, "任务不存在")
+        return task
+
+
+def _prepare_eval(task_id: str, split: str, refresh: int):
+    task = _ended_task(task_id)
+    if split not in ("test", "val"):
+        raise HTTPException(400, "split 仅支持 test 或 val")
+    ckpt = checkpoint_for(task)
+    if not ckpt.is_file():
+        raise HTTPException(404, "尚无可用的 checkpoint（best.pth / last.pth）")
+    try:
+        key = evaluation_key(_manager.root, task["config"], ckpt, split)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(409, f"无法验证评估输入: {exc}") from exc
+    cached = (task.get("eval_metrics") or {}).get(split) or {}
+    if (
+        not refresh and isinstance(cached, dict) and cached.get("input_key") == key
+        and (cached.get("metrics") or {}).get("metrics_version") == 2
+    ):
+        return task, ckpt, key, cached
+    check_can_start_eval(_store)
+    return task, ckpt, key, None
+
+
+def _save_eval(task_id: str, split: str, key: str, metrics: dict) -> dict:
+    result = {
+        "metrics": _serialize_metrics(metrics),
+        "evaluated_at": datetime.now(timezone.utc).isoformat(),
+        "input_key": key,
+    }
+    task = _store.get_task(task_id)
+    if task is not None:
+        previous = task.get("eval_metrics") or {}
+        _store.update_task(task_id, eval_metrics={**previous, split: result})
+    return result
 
 
 @router.post("/{task_id}/eval/start")
@@ -77,32 +151,9 @@ def start_eval(
     refresh: int = Query(0, ge=0, le=1, description="1=强制重新评估"),
 ) -> dict[str, Any]:
     """后台启动评估，返回后前端轮询 /eval/status 获取进度与结果。"""
-    task = _store.get_task(task_id)
-    if task is None:
-        raise HTTPException(404, "任务不存在")
-    if task["status"] not in ("completed", "stopped", "failed"):
-        raise HTTPException(400, "仅支持对已完成、已停止或失败的任务进行评估")
-    if split not in ("test", "val"):
-        raise HTTPException(400, "split 仅支持 test 或 val")
-
-    eval_metrics = task.get("eval_metrics") or {}
-    cached = eval_metrics.get(split) if isinstance(eval_metrics, dict) else None
-    if not refresh and cached and (cached.get("metrics") or {}).get("metrics_version") == 2:
-        return {
-            "started": False,
-            "cached": True,
-            "metrics": cached.get("metrics", cached),
-            "evaluated_at": cached.get("evaluated_at"),
-        }
-
-    out_dir = Path(task["output_dir"])
-    ckpt = out_dir / "best.pth"
-    if not ckpt.exists():
-        ckpt = out_dir / "last.pth"
-    if not ckpt.exists():
-        raise HTTPException(404, "尚无可用的 checkpoint（best.pth / last.pth）")
-
-    check_can_start_eval(_store)
+    task, ckpt, key, cached = _prepare_eval(task_id, split, refresh)
+    if cached:
+        return {"started": False, "cached": True, **cached}
 
     with _eval_jobs_lock:
         if task_id in _eval_jobs and _eval_jobs[task_id].get("running"):
@@ -111,7 +162,7 @@ def start_eval(
     if not gpu_try_acquire("eval"):
         raise HTTPException(409, "GPU 正被占用，请稍后再试")
 
-    log_path = out_dir / f"eval_{split}.log"
+    log_path = ckpt.parent / f"eval_{split}.log"
     with _eval_jobs_lock:
         _eval_jobs[task_id] = {
             "split": split,
@@ -137,12 +188,9 @@ def start_eval(
                     num_workers=_train_num_workers(config),
                     progress_file=log_file,
                 )
-                metrics_ser = _serialize_metrics(metrics)
-                new_eval = dict(eval_metrics) if isinstance(eval_metrics, dict) else {}
-                new_eval[split] = {"metrics": metrics_ser, "evaluated_at": datetime.now(timezone.utc).isoformat()}
-                _store.update_task(task_id, eval_metrics=new_eval)
+                result = _save_eval(task_id, split, key, metrics)
                 with _eval_jobs_lock:
-                    _eval_jobs[task_id]["metrics"] = metrics_ser
+                    _eval_jobs[task_id]["metrics"] = result["metrics"]
                     _eval_jobs[task_id]["error"] = None
             finally:
                 _eval_logger.removeHandler(handler)
@@ -197,67 +245,24 @@ def get_eval(
     refresh: int = Query(0, ge=0, le=1, description="1=强制重新评估"),
 ) -> dict[str, Any]:
     """对已完成/已停止任务在指定 split 上评估，支持缓存。"""
-    task = _store.get_task(task_id)
-    if task is None:
-        raise HTTPException(404, "任务不存在")
-    if task["status"] not in ("completed", "stopped", "failed"):
-        raise HTTPException(400, "仅支持对已完成、已停止或失败的任务进行评估")
-
-    if split not in ("test", "val"):
-        raise HTTPException(400, "split 仅支持 test 或 val")
-
-    eval_metrics = task.get("eval_metrics") or {}
-    cached = eval_metrics.get(split) if isinstance(eval_metrics, dict) else None
-
-    if not refresh and cached and (cached.get("metrics") or {}).get("metrics_version") == 2:
-        return {
-            "metrics": cached.get("metrics", cached),
-            "cached": True,
-            "evaluated_at": cached.get("evaluated_at"),
-        }
-
-    out_dir = Path(task["output_dir"])
-    ckpt = out_dir / "best.pth"
-    if not ckpt.exists():
-        ckpt = out_dir / "last.pth"
-    if not ckpt.exists():
-        raise HTTPException(404, "尚无可用的 checkpoint（best.pth / last.pth）")
-
-    check_can_start_eval(_store)
+    task, ckpt, key, cached = _prepare_eval(task_id, split, refresh)
+    if cached:
+        return {"cached": True, **cached}
     if not gpu_try_acquire("eval"):
         raise HTTPException(409, "GPU 正被占用，请稍后再试")
 
-    metrics: dict[str, Any] | None = None
     try:
         config = task["config"]
         metrics = evaluate_checkpoint(
             config, str(ckpt), split=split,
             num_workers=_train_num_workers(config),
         )
+        return {"cached": False, **_save_eval(task_id, split, key, metrics)}
     except Exception as e:
         raise HTTPException(500, f"评估失败: {e}") from e
     finally:
         gpu_release("eval")
         _manager.dispatch()
-
-    if metrics is None:
-        raise HTTPException(500, "评估无结果")
-
-    # 转为 JSON 可序列化（per_class 中 AP 键为 float，需转 str）
-    metrics_serializable = _serialize_metrics(metrics)
-
-    new_eval = dict(eval_metrics) if isinstance(eval_metrics, dict) else {}
-    new_eval[split] = {
-        "metrics": metrics_serializable,
-        "evaluated_at": datetime.now(timezone.utc).isoformat(),
-    }
-    _store.update_task(task_id, eval_metrics=new_eval)
-
-    return {
-        "metrics": metrics_serializable,
-        "cached": False,
-        "evaluated_at": new_eval[split]["evaluated_at"],
-    }
 
 
 def _train_num_workers(config: dict[str, Any]) -> int:
@@ -302,26 +307,32 @@ def _build_training_config(
     return config, proj
 
 
+def _run_prefix(name: str) -> str:
+    return "".join(c if c.isalnum() or c in "-_" else "_" for c in name[:20])
+
+
 @router.post("")
 def create_task(req: TaskCreateRequest) -> dict[str, Any]:
-    config, _proj = _build_training_config(
-        req.project_id, req.model_config_path, req.overrides
-    )
-    root = _manager.root
-    task_id_prefix = req.name.replace(" ", "_")[:20]
-    short_id = uuid.uuid4().hex[:8]
-    output_dir = str(
-        root / "output" / "projects" / req.project_id / "runs" / f"{task_id_prefix}_{short_id}"
-    )
+    with split_lock:
+        config, _proj = _build_training_config(
+            req.project_id, req.model_config_path, req.overrides
+        )
+        root = _manager.root
+        task_id_prefix = _run_prefix(req.name)
+        short_id = uuid.uuid4().hex[:8]
+        output_dir = str(
+            root / "output" / "projects" / req.project_id / "runs" / f"{task_id_prefix}_{short_id}"
+        )
 
-    task = _store.create_task(
-        project_id=req.project_id,
-        name=req.name,
-        config=config,
-        model_config_path=req.model_config_path,
-        output_dir=output_dir,
-    )
-    return task
+        config = snapshot_splits(root, config, output_dir)
+        task = _store.create_task(
+            project_id=req.project_id,
+            name=req.name,
+            config=config,
+            model_config_path=req.model_config_path,
+            output_dir=output_dir,
+        )
+        return task
 
 
 @router.post("/{task_id}/resume")
@@ -331,36 +342,22 @@ def resume_task(task_id: str, req: ResumeRequest = Body(default=ResumeRequest())
     body: ``overrides`` 同创建任务；``extra_epochs`` 表示在 **当前 checkpoint 已完成轮数** 之上再训多少轮
     （总目标 epoch = checkpoint.epoch + 1 + extra_epochs，与早停提前结束时原 train.epochs 无关）。
     """
+    task = _ended_task(task_id)
     root = _manager.root
-    task = _store.get_task(task_id)
-    if task is None:
-        raise HTTPException(404, "任务不存在")
-
-    if task["status"] not in ("completed", "stopped", "failed"):
-        raise HTTPException(400, "仅支持对已结束的任务继续训练")
-
-    out_dir = Path(task["output_dir"])
-    best = out_dir / "best.pth"
-    last = out_dir / "last.pth"
-    if best.exists():
-        ckpt = best
-    elif last.exists():
-        ckpt = last
-    else:
+    ckpt = checkpoint_for(task)
+    if not ckpt.is_file():
         raise HTTPException(400, "尚无可用于继续训练的 checkpoint（best.pth / last.pth）")
-
-    ckpt_epoch = 0
     try:
         state = torch.load(ckpt, map_location="cpu", weights_only=False)
-        ckpt_epoch = int(state.get("epoch", 0))
-    except Exception:
-        pass
+        ckpt_epoch = int(state["epoch"])
+    except Exception as exc:
+        raise HTTPException(400, "无法读取续训权重或轮次，请检查 checkpoint") from exc
     # checkpoint 中 epoch 为刚结束那一轮的 0-based 索引；已完成轮数（1-based）= ckpt_epoch + 1
     completed_epochs = ckpt_epoch + 1
 
     base_name = task["name"] or "训练任务"
     new_name = f"{base_name} - 续训"
-    task_id_prefix = new_name.replace(" ", "_")[:20]
+    task_id_prefix = _run_prefix(new_name)
     short_id = uuid.uuid4().hex[:8]
     pid = task.get("project_id")
     if not pid:
@@ -381,18 +378,24 @@ def resume_task(task_id: str, req: ResumeRequest = Body(default=ResumeRequest())
     extra = max(1, int(req.extra_epochs))
     config.setdefault("train", {})["epochs"] = completed_epochs + extra
 
-    new_task = _store.create_task(
-        project_id=str(pid),
-        name=new_name,
-        config=config,
-        model_config_path=task["model_config_path"],
-        output_dir=new_output_dir,
-    )
-
-    current_epoch = completed_epochs  # 与 checkpoint 一致：已完成轮数（下一轮将从 completed_epochs 的下一索引开始）
-
-    _store.update_task(new_task["id"], resume_from=str(ckpt), current_epoch=current_epoch)
-    return _store.get_task(new_task["id"])
+    # Give the new run its own baseline. If no epoch improves, evaluation
+    # must still select the inherited best, even after the parent is deleted.
+    out = Path(new_output_dir)
+    out.mkdir(parents=True, exist_ok=False)
+    try:
+        config = snapshot_splits(root, config, new_output_dir)
+        baseline = out / ckpt.name
+        shutil.copy2(ckpt, baseline)
+        return _store.create_task(
+            project_id=str(pid), name=new_name, config=config,
+            model_config_path=task["model_config_path"], output_dir=new_output_dir,
+            resume_from=str(baseline), current_epoch=completed_epochs,
+        )
+    except Exception as exc:
+        shutil.rmtree(out, ignore_errors=True)
+        if isinstance(exc, ValueError):
+            raise HTTPException(409, str(exc)) from exc
+        raise
 
 
 @router.post("/{task_id}/stop")

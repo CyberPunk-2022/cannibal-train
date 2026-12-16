@@ -21,11 +21,12 @@ import yaml
 from src.training.metrics_logger import MetricsLogger
 from src.utils.train_env import ENV_CUDA_LAUNCH_BLOCKING, ENV_DEBUG_TRAIN
 
+from .alert_registry import iter_before_train_alerts
 from .db import TaskStore
 from .global_gpu_slot import release as gpu_release
 from .global_gpu_slot import try_acquire as gpu_try_acquire
 from .process_util import _is_pid_alive, stop_training_process
-from .alert_registry import iter_before_train_alerts
+from .run_artifacts import snapshot_splits
 
 logger = logging.getLogger("dashboard.manager")
 
@@ -55,6 +56,7 @@ class TaskManager:
         # One dashboard worker owns the queue. HTTP handlers, subprocess
         # watchers and the recovery thread must agree on a single transition.
         self.lock = threading.RLock()
+        self._closed = False
         self._procs: dict[str, subprocess.Popen[str]] = {}
         self._watchers: dict[str, threading.Thread] = {}
         self._on_task_started: Callable[[str, str], None] | None = None
@@ -82,7 +84,7 @@ class TaskManager:
     def dispatch(self) -> None:
         """Run the queue head when both the persisted and in-process slots are free."""
         with self.lock:
-            if any(t["status"] == "running" for t in self.store.list_tasks()):
+            if self._closed or any(t["status"] == "running" for t in self.store.list_tasks()):
                 return
             for task in self.store.list_queued_tasks_global():
                 if not gpu_try_acquire("train"):
@@ -119,7 +121,9 @@ class TaskManager:
             out_dir = Path(task["output_dir"])
             out_dir.mkdir(parents=True, exist_ok=True)
 
-            cfg = task["config"]
+            cfg = snapshot_splits(self.root, task["config"], task["output_dir"])
+            if cfg is not task["config"]:
+                self.store.update_task(task_id, config=cfg)
             cfg.setdefault("output", {})
             cfg["output"]["dir"] = str(out_dir)
             cfg["output"]["exp_name"] = "."
@@ -295,5 +299,7 @@ class TaskManager:
     def cleanup(self) -> None:
         """看板关闭时释放引用，但不终止训练子进程，让其独立继续运行。"""
         self.stop_orphan_checker()
-        self._procs.clear()
-        self._watchers.clear()
+        with self.lock:
+            self._closed = True
+            self._procs.clear()
+            self._watchers.clear()

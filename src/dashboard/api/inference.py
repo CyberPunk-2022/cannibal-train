@@ -15,7 +15,8 @@ from fastapi import APIRouter, HTTPException, Query
 from src.dashboard.core.eval_lock import check_can_start_eval
 from src.dashboard.core.global_gpu_slot import release as gpu_release
 from src.dashboard.core.global_gpu_slot import try_acquire as gpu_try_acquire
-from src.evaluation import evaluate_checkpoint, draw_boxes_on_image
+from src.dashboard.core.run_artifacts import checkpoint_for
+from src.evaluation import draw_boxes_on_image, evaluate_checkpoint
 from src.evaluation.visualize import read_image_for_visualization
 
 router = APIRouter(prefix="/api/inference", tags=["inference"])
@@ -45,9 +46,7 @@ def get_predictions(
     if task is None:
         raise HTTPException(404, "任务不存在")
 
-    ckpt = Path(task["output_dir"]) / "best.pth"
-    if not ckpt.exists():
-        ckpt = Path(task["output_dir"]) / "last.pth"
+    ckpt = checkpoint_for(task)
     if not ckpt.exists():
         raise HTTPException(404, "尚无可用的 checkpoint")
 

@@ -195,6 +195,8 @@ def main() -> None:
         optimizer.defaults["foreach"] = _fe
         for g in optimizer.param_groups:
             g["foreach"] = _fe
+            if "weight_decay" in opt_cfg:
+                g["weight_decay"] = float(opt_cfg["weight_decay"])
         logger.info("续训: 已按 train.adam_foreach=%r 写回 optimizer.foreach（覆盖 checkpoint param_groups）", _fe)
 
     # Rebuild from the selected total epoch count. Legacy checkpoints saved

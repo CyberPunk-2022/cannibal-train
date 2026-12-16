@@ -9,21 +9,20 @@ from typing import Any, AsyncGenerator
 
 import yaml
 from fastapi import FastAPI, HTTPException
-from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
-from .core.db import TaskStore
-from .core.manager import TaskConflict, TaskManager
-from .core.monitor import MetricsMonitor
+from .api import alerts as alerts_api
+from .api import inference as inference_api
+from .api import metrics as metrics_api
+from .api import tasks as tasks_api
+from .api import ws as ws_api
 from .core.alert_definitions import register_builtin_alerts
 from .core.alert_monitor import AlertMonitor
 from .core.alert_registry import load_alert_config
-from .api import tasks as tasks_api
-from .api import metrics as metrics_api
-from .api import ws as ws_api
-from .api import inference as inference_api
-from .api import alerts as alerts_api
-
+from .core.db import TaskStore
+from .core.manager import TaskConflict, TaskManager
+from .core.monitor import MetricsMonitor
 
 STATIC_DIR = Path(__file__).parent / "static"
 

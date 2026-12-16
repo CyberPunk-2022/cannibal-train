@@ -274,7 +274,7 @@ const TaskDetail = {
                   重新评估
                 </el-button>
                 <span v-if="evalMetrics" style="color:#909399;font-size:12px;">
-                  {{ evalCached ? '（缓存）' : '' }}
+                  {{ task.eval_metrics?.[evalSplit]?.historical ? '（历史记录，未校验权重和划分）' : (evalCached ? '（缓存）' : '') }}
                   {{ evalEvaluatedAt ? '评估于 ' + formatEvalTime(evalEvaluatedAt) : '' }}
                 </span>
               </div>

@@ -21,6 +21,8 @@ const ModelCompare = {
       </el-card>
 
       <div v-if="compareData.length">
+        <el-alert v-if="differentSplits" title="测试集划分不一致或缺少历史清单，指标不宜直接比较。"
+                  type="warning" :closable="false" style="margin-bottom:12px;" />
         <!-- 汇总表格 -->
         <el-card shadow="never" style="margin-bottom:20px;">
           <template #header><span style="font-weight:600;">指标对比</span></template>
@@ -83,6 +85,11 @@ const ModelCompare = {
     }
   },
   computed: {
+    differentSplits() {
+      if (this.compareData.length < 2) return false
+      const splits = this.compareData.map(row => row.testHash)
+      return splits.some(hash => !hash) || new Set(splits).size > 1
+    },
     completedTasks() {
       return this.tasks.filter(t => ['completed', 'stopped'].includes(t.status))
     },
@@ -163,13 +170,11 @@ const ModelCompare = {
             const d = await evalResp.json()
             evalMetrics = d.metrics || null
           }
-          if (!evalMetrics && task.eval_metrics?.test?.metrics?.metrics_version === 2) {
-            evalMetrics = task.eval_metrics.test.metrics
-          }
           evalMetrics = evalMetrics || {}
 
           this.compareData.push({
             name: task.name,
+            testHash: task.config?.split_hashes?.test,
             mAP: evalMetrics.mAP?.toFixed(4) ?? '--',
             AP50: evalMetrics.AP50?.toFixed(4) ?? '--',
             AP75: evalMetrics.AP75?.toFixed(4) ?? '--',

@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-from typing import Any, Callable, Awaitable
+from typing import Any, Awaitable, Callable
 
 from .db import TaskStore
 
@@ -49,12 +49,16 @@ class MetricsMonitor:
     async def _poll_loop(self) -> None:
         while self._running:
             for task_id in list(self._watches.keys()):
+                old_count = self._watches[task_id]
                 task_store: TaskStore | None = getattr(self, "_store", None)
                 if task_store:
                     task = task_store.get_task(task_id)
                     if task is None:
                         self.unwatch(task_id)
                         continue
+                    if task["status"] != "running":
+                        # Consume the final lines once, then stop polling this file.
+                        self.unwatch(task_id)
                     path = Path(task["metrics_log"])
                 else:
                     continue
@@ -62,11 +66,11 @@ class MetricsMonitor:
                 if not path.exists():
                     continue
 
-                old_count = self._watches.get(task_id, 0)
                 lines = _read_lines(path)
                 new_lines = lines[old_count:]
                 if new_lines:
-                    self._watches[task_id] = len(lines)
+                    if task_id in self._watches:
+                        self._watches[task_id] = len(lines)
                     for line in new_lines:
                         line = line.strip()
                         if not line:

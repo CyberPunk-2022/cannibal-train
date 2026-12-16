@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import sqlite3
-from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Body, File, HTTPException, UploadFile
@@ -18,6 +17,8 @@ from ..core.dataset_service import (
     sanitize_upload_relative_path,
     scan_labelme_class_counts,
 )
+from ..core.run_artifacts import preserve_existing_splits, split_lock
+
 try:
     from ..core.hf_import import HfImportNotImplementedError, run_huggingface_import
 except ModuleNotFoundError:
@@ -200,26 +201,28 @@ def import_huggingface(project_id: str, req: HfImportRequest = Body(...)) -> dic
 
 @router.post("/{project_id}/split")
 def split_dataset(project_id: str, req: SplitRequest = Body(default=SplitRequest())) -> dict[str, Any]:
-    p = _store.get_project(project_id)
-    if p is None:
-        raise HTTPException(404, "项目不存在")
-    root = _store.project_root
-    data_abs = (root / p["data_root"]).resolve()
-    if not data_abs.is_dir():
-        raise HTTPException(400, f"数据根目录不存在: {data_abs}")
-    ratio = req.split_ratio or list(p.get("split_ratio") or [0.7, 0.2, 0.1])
-    if abs(sum(ratio) - 1.0) > 1e-6 or len(ratio) != 3:
-        raise HTTPException(400, "split_ratio 须为 [train,val,test] 且和为 1")
-    seed = int(req.split_seed) if req.split_seed is not None else int(p.get("split_seed", 42))
-    result = run_project_split(
-        data_root=data_abs,
-        annotations_dir=p["annotations_dir"],
-        splits_dir=p["splits_dir"],
-        split_ratio=ratio,
-        split_seed=seed,
-    )
-    _store.update_project(project_id, split_ratio=ratio, split_seed=seed)
-    return result
+    with split_lock:
+        p = _store.get_project(project_id)
+        if p is None:
+            raise HTTPException(404, "项目不存在")
+        root = _store.project_root
+        data_abs = (root / p["data_root"]).resolve()
+        if not data_abs.is_dir():
+            raise HTTPException(400, f"数据根目录不存在: {data_abs}")
+        ratio = req.split_ratio or list(p.get("split_ratio") or [0.7, 0.2, 0.1])
+        if abs(sum(ratio) - 1.0) > 1e-6 or len(ratio) != 3:
+            raise HTTPException(400, "split_ratio 须为 [train,val,test] 且和为 1")
+        seed = int(req.split_seed) if req.split_seed is not None else int(p.get("split_seed", 42))
+        preserve_existing_splits(_store, p)
+        result = run_project_split(
+            data_root=data_abs,
+            annotations_dir=p["annotations_dir"],
+            splits_dir=p["splits_dir"],
+            split_ratio=ratio,
+            split_seed=seed,
+        )
+        _store.update_project(project_id, split_ratio=ratio, split_seed=seed)
+        return result
 
 
 _MAX_UPLOAD_FILES = 50_000
