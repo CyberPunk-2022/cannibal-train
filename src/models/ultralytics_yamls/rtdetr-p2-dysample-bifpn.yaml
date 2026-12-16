@@ -1,0 +1,63 @@
+# RT-DETR-L + P2 + DySample + BiFPN-style weighted fusion
+# Additive architecture file. Do not overwrite the original rtdetr-l.yaml.
+
+nc: 80
+scales:
+  l: [1.00, 1.00, 1024]
+
+backbone:
+  # [from, repeats, module, args]
+  - [-1, 1, HGStem, [32, 48]]                 # 0-P2/4
+  - [-1, 6, HGBlock, [48, 128, 3]]             # 1
+  - [-1, 1, DWConv, [128, 3, 2, 1, false]]     # 2-P3/8
+  - [-1, 6, HGBlock, [96, 512, 3]]             # 3-P3/8
+  - [-1, 1, DWConv, [512, 3, 2, 1, false]]     # 4-P4/16
+  - [-1, 6, HGBlock, [192, 1024, 5, true, false]] # 5
+  - [-1, 6, HGBlock, [192, 1024, 5, true, true]]  # 6
+  - [-1, 6, HGBlock, [192, 1024, 5, true, true]]  # 7-P4/16
+  - [-1, 1, DWConv, [1024, 3, 2, 1, false]]    # 8-P5/32
+  - [-1, 6, HGBlock, [384, 2048, 5, true, false]] # 9-P5/32
+
+head:
+  # lateral projections
+  - [1, 1, Conv, [256, 1, 1, null, 1, 1, false]]   # 10 P2 proj /4
+  - [3, 1, Conv, [256, 1, 1, null, 1, 1, false]]   # 11 P3 proj /8
+  - [7, 1, Conv, [256, 1, 1, null, 1, 1, false]]   # 12 P4 proj /16
+  - [9, 1, Conv, [256, 1, 1, null, 1, 1, false]]   # 13 P5 proj /32
+  - [-1, 1, AIFI, [1024, 8]]                       # 14 P5 transformer
+  - [-1, 1, Conv, [256, 1, 1]]                     # 15 P5
+
+  # top-down BiFPN with DySample
+  - [15, 1, DySample, [2, 1, 256]]                 # 16 P5 -> /16
+  - [[16, 12], 1, Concat, [1]]                     # 17 concat P5_up + P4
+  - [-1, 1, BiFPNAdd, [2, 256]]                    # 18 P4 weighted fusion
+  - [-1, 3, RepC3, [256, 0.5]]                     # 19 N4
+
+  - [19, 1, DySample, [2, 1, 256]]                 # 20 N4 -> /8
+  - [[20, 11], 1, Concat, [1]]                     # 21 concat N4_up + P3
+  - [-1, 1, BiFPNAdd, [2, 256]]                    # 22 P3 weighted fusion
+  - [-1, 3, RepC3, [256, 0.5]]                     # 23 N3
+
+  - [23, 1, DySample, [2, 1, 256]]                 # 24 N3 -> /4
+  - [[24, 10], 1, Concat, [1]]                     # 25 concat N3_up + P2
+  - [-1, 1, BiFPNAdd, [2, 256]]                    # 26 P2 weighted fusion
+  - [-1, 3, RepC3, [256, 0.5]]                     # 27 N2, new P2 output
+
+  # bottom-up BiFPN path aggregation
+  - [27, 1, Conv, [256, 3, 2]]                     # 28 /4 -> /8
+  - [[28, 23], 1, Concat, [1]]                     # 29 concat P2_down + N3
+  - [-1, 1, BiFPNAdd, [2, 256]]                    # 30 P3 weighted fusion
+  - [-1, 3, RepC3, [256, 0.5]]                     # 31 O3
+
+  - [31, 1, Conv, [256, 3, 2]]                     # 32 /8 -> /16
+  - [[32, 19], 1, Concat, [1]]                     # 33 concat P3_down + N4
+  - [-1, 1, BiFPNAdd, [2, 256]]                    # 34 P4 weighted fusion
+  - [-1, 3, RepC3, [256, 0.5]]                     # 35 O4
+
+  - [35, 1, Conv, [256, 3, 2]]                     # 36 /16 -> /32
+  - [[36, 15], 1, Concat, [1]]                     # 37 concat P4_down + P5
+  - [-1, 1, BiFPNAdd, [2, 256]]                    # 38 P5 weighted fusion
+  - [-1, 3, RepC3, [256, 0.5]]                     # 39 O5
+
+  # 4-level decoder: P2, P3, P4, P5
+  - [[27, 31, 35, 39], 1, RTDETRDecoder, [nc, 256, 300, 4, 8, 3]]
