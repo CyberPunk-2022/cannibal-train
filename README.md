@@ -4,7 +4,7 @@
 
 A **PyTorch**-based **object detection** training and evaluation pipeline with a **FastAPI web dashboard**: **multi-project** workflows, **configurable classes** (LabelMe rectangle JSON), and **multi-detector comparison** (torchvision RetinaNet / FCOS and Ultralytics YOLOv8 / RT-DETR, etc.).
 
-> The repository started from industrial-vision use cases (e.g. foreign-fiber inspection) and is now **domain-agnostic**: each project has its own `data_root`, `class_names`, and split settings. Default seeded project names in the DB may still show legacy wording; new projects are unaffected.
+> Each project has its own data directory, class list and dataset splits.
 
 ## Environment
 
@@ -105,7 +105,29 @@ If training stops, GPU usage drops, and `train.log` has no traceback, the proces
 4. Inspect **train.log** for stack traces.
 5. **RT-DETR + AdamW**: on Windows, `foreach=False` is default; set `train.adam_foreach: true` to restore older behavior.
 
+### RT-DETR variants
+
+Eight experimental templates in `configs/models/rtdetr_*.yaml` cover P2, DySample, weighted feature fusion, EMA attention, DSConv, NWD loss and SPDConv. They use 96 × 640 example inputs. Set the paths and classes in `configs/data/default.yaml` before running them. The variants were tested with PyTorch 2.7, torchvision 0.22 and Ultralytics 8.4.22.
+
+Training honors `scheduler.warmup_epochs` and `scheduler.min_lr_ratio`. Resuming rebuilds the cosine schedule from the completed epoch and the requested total. It restores the best validation loss, falling back to the saved epoch's loss for older checkpoints.
+
+```bash
+python scripts/diagnose_detection_data.py --config configs/models/rtdetr_dsconv_nwd_spd.yaml --split train
+python scripts/train.py --config configs/models/rtdetr_dsconv_nwd_spd.yaml
+python scripts/eval.py --config configs/models/rtdetr_dsconv_nwd_spd.yaml \
+  --checkpoint output/rtdetr_dsconv_nwd_spd/best.pth --split val \
+  --ap-score-threshold 0.001 --operating-score-threshold 0.25 \
+  --report output/reports/val.json
+python scripts/summarize_nwd.py output/reports/*.json --output output/comparison.csv
+```
+
 ## Step 3: Evaluation and comparison
+
+Detections match ground truth one-to-one within each image and class. mAP averages 101-point interpolated AP over ten IoU thresholds from 0.50 through 0.95. Classes without ground truth are excluded from mAP. Their false positives still count toward precision. Re-evaluate old runs before comparing results. The dashboard recomputes legacy caches on the next evaluation request.
+
+- `eval.ap_score_threshold` sets the candidate confidence floor for AP and defaults to 0.001.
+- `eval.operating_score_threshold` and `eval.operating_iou_threshold` set the thresholds for precision, recall and detection counts. Defaults are 0.25 and 0.50. Legacy `eval.score_threshold` remains a fallback for operating confidence.
+- Set `VIZ_FONT_PATH` to a CJK font for Chinese labels. Without one, the renderer falls back to class IDs for non-ASCII names.
 
 ```bash
 python scripts/eval.py --config configs/models/retinanet.yaml --checkpoint output/retinanet/best.pth --split test
@@ -129,7 +151,7 @@ python scripts/export_compare.py --split test --output output/compare.md --pairs
 
 ### Multi-project and global GPU scheduling
 
-- **Projects**: `GET/POST/PATCH/DELETE /api/projects`; first boot seeds a **default project** (name/slug may be legacy). New projects default data under `data/projects/<project_id>/`.
+- **Projects**: `GET/POST/PATCH/DELETE /api/projects`; first boot seeds a **default project** named `默认项目` with slug `default`. Existing project names and slugs are preserved. New projects default data under `data/projects/<project_id>/`.
 - **Dataset APIs**: `/api/projects/{id}/scan-classes`, `apply-scanned-classes`, `split`, **`import/huggingface`**—same flows as **Project settings** in the UI (LabelMe class scan, splits, optional HF import).
 - **Tasks**: require `project_id`; outputs mostly under `output/projects/<project_id>/runs/<run>/`. Only **one** task is `running` globally; others are `queued` by `queue_order` and creation time.
 - **GPU single slot**: `global_gpu_slot` serializes train / eval / inference.
@@ -191,7 +213,7 @@ python scripts/export_compare.py --split test --output output/compare.md --pairs
 
 ```bash
 # Example: any venv/conda with PyTorch installed
-conda activate cotton   # or your venv
+conda activate cannibal-train   # or your venv
 pip install -r requirements.txt
 python scripts/dashboard.py
 ```

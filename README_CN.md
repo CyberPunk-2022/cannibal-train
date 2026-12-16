@@ -4,7 +4,7 @@
 
 基于 **PyTorch** 的通用 **目标检测** 训练与评估流水线，配套 **FastAPI Web 看板**：支持**多项目**、**可配置类别**（LabelMe 矩形标注）、**多检测器对比**（torchvision RetinaNet / FCOS 与 Ultralytics YOLOv8 / RT-DETR 等）。
 
-> 仓库早期聚焦棉花异纤等工业视觉场景，现已抽象为**与具体品类无关**的平台：每个项目自带 `data_root`、`class_names` 与划分策略；默认库内项目名仍可能带历史文案，不影响新建项目用法。
+> 每个项目独立配置数据目录、类别和数据集划分。
 
 ## 环境
 
@@ -105,7 +105,29 @@ python scripts/verify_data.py --config configs/data/default.yaml --split train -
 4. **查看 train.log** 异常堆栈。
 5. **RT-DETR + AdamW**：Windows 下默认 `foreach=False`；若需旧行为，配置 `train.adam_foreach: true`。
 
+### RT-DETR 扩展
+
+`configs/models/rtdetr_*.yaml` 提供 8 个实验模板，支持 P2、DySample、BiFPN 加权融合、EMA 注意力、DSConv、NWD 损失和 SPDConv。模板使用 96 × 640 的示例输入，实际类别来自数据配置。请先按自己的数据修改 `configs/data/default.yaml`，再选择模板。扩展模型用 PyTorch 2.7、torchvision 0.22、Ultralytics 8.4.22 验证。
+
+训练会读取 `scheduler.warmup_epochs` 和 `scheduler.min_lr_ratio`。续训会按已完成轮次和新的总轮数重建余弦调度，恢复已保存的最佳验证损失。旧权重没有最佳值时使用该轮验证损失。
+
+```bash
+python scripts/diagnose_detection_data.py --config configs/models/rtdetr_dsconv_nwd_spd.yaml --split train
+python scripts/train.py --config configs/models/rtdetr_dsconv_nwd_spd.yaml
+python scripts/eval.py --config configs/models/rtdetr_dsconv_nwd_spd.yaml \
+  --checkpoint output/rtdetr_dsconv_nwd_spd/best.pth --split val \
+  --ap-score-threshold 0.001 --operating-score-threshold 0.25 \
+  --report output/reports/val.json
+python scripts/summarize_nwd.py output/reports/*.json --output output/comparison.csv
+```
+
 ## 第三步：评估与多模型对比
+
+评估在每张图内按类别做一对一匹配。mAP 对 0.50 到 0.95 的 10 个 IoU 阈值取平均，每个阈值用 101 个召回率点计算 AP。没有真实框的类别不计入 mAP，该类误检仍计入整体精确率。新旧分数不可直接比较，看板会在下次请求评估时重算旧缓存。
+
+- `eval.ap_score_threshold` 控制 AP 候选框的置信度下限，默认 0.001。
+- `eval.operating_score_threshold` 和 `eval.operating_iou_threshold` 控制精确率、召回率及检出、误检、漏检计数，默认 0.25 和 0.50。兼容旧配置中的 `eval.score_threshold`。
+- 如需在图中显示中文，可用 `VIZ_FONT_PATH` 指定字体。找不到合适字体时，中文标签使用类别编号。
 
 ```bash
 python scripts/eval.py --config configs/models/retinanet.yaml --checkpoint output/retinanet/best.pth --split test
@@ -129,7 +151,7 @@ python scripts/export_compare.py --split test --output output/compare.md --pairs
 
 ### 多项目与 GPU 全局调度
 
-- **项目**：`GET/POST/PATCH/DELETE /api/projects`；首次启动会在 SQLite 中创建**默认项目**（名称/slug 可能带历史文案），新建项目默认数据目录一般为 `data/projects/<项目ID>/`。
+- **项目**：`GET/POST/PATCH/DELETE /api/projects`；首次启动会在 SQLite 中创建**默认项目**（名称为“默认项目”，slug 为 `default`），已有项目保留原名称与 slug，新建项目默认数据目录一般为 `data/projects/<项目ID>/`。
 - **数据集**：`/api/projects/{id}/scan-classes`、`apply-scanned-classes`、`split`、`import/huggingface` 与页面「项目配置」一致（LabelMe 扫类、划分、可选 HF 导入）。
 - **任务**：创建任务需 `project_id`；输出多在 `output/projects/<project_id>/runs/<run>/`。**全局仅一个** `running` 训练，其余 `queued`，按 `queue_order` 与创建时间调度。
 - **GPU 单槽**：`global_gpu_slot` 协调训练 / 评估 / 推理，避免多路并行占 GPU。
@@ -191,7 +213,7 @@ python scripts/export_compare.py --split test --output output/compare.md --pairs
 
 ```bash
 # 示例：使用任意已安装 PyTorch 的虚拟环境
-conda activate cotton   # 或 venv 等
+conda activate cannibal-train   # 或 venv 等
 pip install -r requirements.txt
 python scripts/dashboard.py
 ```
