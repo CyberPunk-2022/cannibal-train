@@ -9,7 +9,10 @@ import os
 import signal
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
+
+import psutil
 
 logger = logging.getLogger("dashboard.process_util")
 
@@ -71,4 +74,56 @@ def kill_process_tree(pid: int, *, timeout_sec: float = 10.0) -> bool:
             return True
     except Exception as e:
         logger.warning("kill_process_tree(%s) 失败: %s", pid, e)
+        return False
+
+
+def stop_training_process(task: dict[str, Any], root: Path, proc: subprocess.Popen | None) -> bool:
+    """Stop only this run's worker and wait for its exit before releasing the slot."""
+    pid = proc.pid if proc is not None else task.get("pid")
+    if not pid or pid <= 0:
+        return False
+    if proc is not None and proc.poll() is not None:
+        return True
+    try:
+        worker = psutil.Process(pid)
+        if proc is None:
+            # A PID from SQLite may already belong to a different process.
+            args = worker.cmdline()
+            expected = [
+                str(root / "scripts" / "train.py"), "--config",
+                str(Path(task["output_dir"]) / "run_config.yaml"),
+                "--metrics-log", task["metrics_log"],
+            ]
+            if args[1:6] != expected:
+                return False
+        children = worker.children(recursive=True)
+        worker.terminate()
+        for child in children:
+            try:
+                child.terminate()
+            except psutil.NoSuchProcess:
+                pass
+        if proc is not None:
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+        else:
+            try:
+                worker.wait(timeout=10)
+            except psutil.TimeoutExpired:
+                worker.kill()
+                worker.wait(timeout=5)
+        _, alive = psutil.wait_procs(children, timeout=2)
+        for child in alive:
+            try:
+                child.kill()
+            except psutil.NoSuchProcess:
+                pass
+        return True
+    except psutil.NoSuchProcess:
+        return True
+    except (psutil.Error, OSError, subprocess.TimeoutExpired):
+        logger.exception("无法确认训练进程 %s 已退出", pid)
         return False

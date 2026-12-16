@@ -3,10 +3,7 @@ FastAPI 应用入口：组装路由、初始化核心服务、挂载静态文件
 """
 from __future__ import annotations
 
-import logging
-import time
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncGenerator
 
@@ -16,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 
 from .core.db import TaskStore
-from .core.manager import TaskManager
+from .core.manager import TaskConflict, TaskManager
 from .core.monitor import MetricsMonitor
 from .core.alert_definitions import register_builtin_alerts
 from .core.alert_monitor import AlertMonitor
@@ -26,11 +23,7 @@ from .api import metrics as metrics_api
 from .api import ws as ws_api
 from .api import inference as inference_api
 from .api import alerts as alerts_api
-from .core.eval_lock import check_can_start_training
-from .core.manager import _is_pid_alive
-from src.training.metrics_logger import MetricsLogger
 
-logger = logging.getLogger("dashboard")
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -57,8 +50,6 @@ def create_app(project_root: str | Path, data_dir: str | Path | None = None) -> 
 
         monitor.on_new_metrics(on_metrics)
 
-        _reconcile_tasks(store)
-
         def _on_auto_start(task_id: str, metrics_log: str) -> None:
             monitor.watch(task_id, metrics_log)
 
@@ -68,10 +59,7 @@ def create_app(project_root: str | Path, data_dir: str | Path | None = None) -> 
             if t["status"] == "running":
                 monitor.watch(t["id"], t["metrics_log"])
 
-        has_running = any(t["status"] == "running" for t in store.list_tasks())
-        if not has_running:
-            manager._start_next_queued()
-
+        manager.reconcile()
         manager.start_orphan_checker(interval=10)
 
         await monitor.start()
@@ -100,24 +88,12 @@ def create_app(project_root: str | Path, data_dir: str | Path | None = None) -> 
 
     @app.post("/api/tasks/{task_id}/start")
     def start_task(task_id: str) -> dict[str, Any]:
-        check_can_start_training()
-
-        task = store.get_task(task_id)
-        if task is None:
-            raise HTTPException(404, "任务不存在")
-        if task["status"] == "running":
-            raise HTTPException(400, "任务已在运行中")
-
-        running = [t for t in store.list_tasks() if t["status"] == "running"]
-        if running:
-            store.update_task(task_id, status="queued",
-                              queue_order=int(time.time() * 1000))
-            return store.get_task(task_id)
-
-        result = manager.start_task(task_id)
+        try:
+            result = manager.start_task(task_id)
+        except TaskConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
         if result is None:
-            raise HTTPException(500, "启动任务失败")
-        monitor.watch(task_id, result["metrics_log"])
+            raise HTTPException(404, "任务不存在")
         return result
 
     @app.get("/api/configs")
@@ -160,40 +136,3 @@ def create_app(project_root: str | Path, data_dir: str | Path | None = None) -> 
         return FileResponse(str(STATIC_DIR / "index.html"))
 
     return app
-
-
-def _reconcile_tasks(store: TaskStore) -> None:
-    """看板启动时检查所有 running 状态的任务，恢复真实状态。
-
-    核心原则：PID 存活 → 保持 running（交给孤儿巡检后续跟踪）。
-    PID 不存活 → 根据 metrics 判断是 completed 还是 stopped。
-    """
-    for task in store.list_tasks():
-        if task["status"] != "running":
-            continue
-
-        pid = task.get("pid")
-        if pid and _is_pid_alive(pid):
-            logger.info("任务 %s (PID %s) 进程仍存活，保持 running", task["id"], pid)
-            continue
-
-        ml = MetricsLogger(task["metrics_log"])
-        rows = ml.read_all()
-
-        if rows:
-            last = rows[-1]
-            epoch = last.get("epoch", 0)
-            total = last.get("total_epochs", task.get("total_epochs", 0))
-            early_stopped = last.get("early_stopped", False)
-            new_status = "completed" if (epoch >= total or early_stopped) else "stopped"
-        else:
-            new_status = "stopped"
-
-        store.update_task(
-            task["id"],
-            status=new_status,
-            current_epoch=rows[-1].get("epoch", 0) if rows else task.get("current_epoch", 0),
-            finished_at=datetime.now(timezone.utc).isoformat(),
-        )
-        logger.info("任务 %s (PID %s 已退出) 状态恢复为 %s",
-                     task["id"], pid, new_status)

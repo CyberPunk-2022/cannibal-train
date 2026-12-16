@@ -654,7 +654,8 @@ const TaskDetail = {
     },
     async cancelQueue() {
       try {
-        await fetch('/api/tasks/' + this.task.id + '/stop', { method: 'POST' })
+        const resp = await fetch('/api/tasks/' + this.task.id + '/stop', { method: 'POST' })
+        if (!resp.ok) return msg.error(await parseApiError(resp))
         await this.loadTask(this.task.id)
         msg.info('已取消排队')
       } catch (e) {
@@ -663,10 +664,11 @@ const TaskDetail = {
     },
     async stopTask() {
       try {
-        await fetch('/api/tasks/' + this.task.id + '/stop', { method: 'POST' })
+        const resp = await fetch('/api/tasks/' + this.task.id + '/stop', { method: 'POST' })
+        if (!resp.ok) return msg.error(await parseApiError(resp))
         await this.loadTask(this.task.id)
         msg.warning('训练已停止')
-      } catch (e) {}
+      } catch (e) { msg.error('停止失败') }
     },
     async runEval(refresh) {
       this.stopEvalPoll()

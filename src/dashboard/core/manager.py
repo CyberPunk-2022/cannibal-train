@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import logging
 import os
-import signal
 import subprocess
 import sys
 import threading
@@ -23,10 +22,9 @@ from src.training.metrics_logger import MetricsLogger
 from src.utils.train_env import ENV_CUDA_LAUNCH_BLOCKING, ENV_DEBUG_TRAIN
 
 from .db import TaskStore
-from .eval_lock import check_can_start_training
 from .global_gpu_slot import release as gpu_release
 from .global_gpu_slot import try_acquire as gpu_try_acquire
-from .process_util import _is_pid_alive, kill_process_tree
+from .process_util import _is_pid_alive, stop_training_process
 from .alert_registry import iter_before_train_alerts
 
 logger = logging.getLogger("dashboard.manager")
@@ -44,12 +42,19 @@ def _cuda_launch_blocking_env_flag(train_cfg: dict[str, Any]) -> str | None:
     return "1" if on else "0"
 
 
+class TaskConflict(RuntimeError):
+    """A state transition cannot safely be completed."""
+
+
 class TaskManager:
     """管理训练子进程的启停与状态同步。"""
 
     def __init__(self, store: TaskStore, project_root: str | Path) -> None:
         self.store = store
         self.root = Path(project_root)
+        # One dashboard worker owns the queue. HTTP handlers, subprocess
+        # watchers and the recovery thread must agree on a single transition.
+        self.lock = threading.RLock()
         self._procs: dict[str, subprocess.Popen[str]] = {}
         self._watchers: dict[str, threading.Thread] = {}
         self._on_task_started: Callable[[str, str], None] | None = None
@@ -59,22 +64,46 @@ class TaskManager:
         self._on_task_started = cb
 
     def start_task(self, task_id: str) -> dict[str, Any] | None:
+        """Enqueue first. Only the dispatcher can reserve the GPU and launch."""
+        with self.lock:
+            task = self.store.get_task(task_id)
+            if task is None:
+                return None
+            if task["status"] == "pending":
+                self.store.update_task(task_id, status="queued", queue_order=time.time_ns() // 1_000_000)
+            elif task["status"] != "queued":
+                raise TaskConflict("仅可启动等待中的任务；已结束的任务请用继续训练")
+            self.dispatch()
+            result = self.store.get_task(task_id)
+            if result and result["status"] == "failed":
+                raise TaskConflict("启动训练失败，请检查训练配置和看板日志")
+            return result
+
+    def dispatch(self) -> None:
+        """Run the queue head when both the persisted and in-process slots are free."""
+        with self.lock:
+            if any(t["status"] == "running" for t in self.store.list_tasks()):
+                return
+            for task in self.store.list_queued_tasks_global():
+                if not gpu_try_acquire("train"):
+                    return
+                try:
+                    self._launch(task)
+                except Exception:
+                    gpu_release("train")
+                    logger.exception("任务 %s 启动失败", task["id"])
+                    self.store.update_task(task["id"], status="failed", queue_order=0,
+                                           finished_at=datetime.now(timezone.utc).isoformat())
+                    continue
+                if self._on_task_started:
+                    self._on_task_started(task["id"], task["metrics_log"])
+                return
+
+    def _launch(self, task: dict[str, Any]) -> None:
         from .alert_definitions import register_builtin_alerts
 
         register_builtin_alerts()
-        try:
-            check_can_start_training()
-        except Exception:
-            return None  # 评估进行中时无法启动，队列稍后重试
-
-        task = self.store.get_task(task_id)
-        if task is None:
-            return None
-
-        running = [t for t in self.store.list_tasks() if t["status"] == "running"]
-        if running:
-            return None
-
+        task_id = task["id"]
         for defn in iter_before_train_alerts():
             if defn.before_train_start is not None:
                 defn.before_train_start(
@@ -84,10 +113,8 @@ class TaskManager:
                     project_root=self.root,
                 )
 
-        if not gpu_try_acquire("train"):
-            return None
-
         log_file = None
+        proc = None
         try:
             out_dir = Path(task["output_dir"])
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -141,101 +168,61 @@ class TaskManager:
                 kwargs["start_new_session"] = True
 
             proc = subprocess.Popen(cmd, **kwargs)
-        except OSError:
-            if log_file is not None:
-                log_file.close()
-            gpu_release("train")
-            raise
+            self._procs[task_id] = proc
+            self.store.update_task(
+                task_id, status="running", pid=proc.pid, queue_order=0,
+                started_at=datetime.now(timezone.utc).isoformat(), total_epochs=epochs,
+            )
+            watcher = threading.Thread(target=self._watch_process, args=(task_id, proc), daemon=True)
+            self._watchers[task_id] = watcher
+            watcher.start()
         except Exception:
+            if proc is not None:
+                proc.kill()
+                proc.wait()
+            self._procs.pop(task_id, None)
+            self._watchers.pop(task_id, None)
+            raise
+        finally:
+            # Popen duplicates this handle. The parent need not retain it.
             if log_file is not None:
                 log_file.close()
-            gpu_release("train")
-            raise
-
-        self._procs[task_id] = proc
-
-        self.store.update_task(
-            task_id,
-            status="running",
-            pid=proc.pid,
-            started_at=datetime.now(timezone.utc).isoformat(),
-            total_epochs=epochs,
-        )
-
-        t = threading.Thread(target=self._watch_process, args=(task_id, proc, log_file), daemon=True)
-        t.start()
-        self._watchers[task_id] = t
-
-        return self.store.get_task(task_id)
 
     def stop_task(self, task_id: str) -> dict[str, Any] | None:
-        proc = self._procs.get(task_id)
-        if proc is None or proc.poll() is not None:
-            return self.store.update_task(task_id, status="stopped",
-                                          finished_at=datetime.now(timezone.utc).isoformat())
-        pid = proc.pid
-        if sys.platform == "win32":
-            if not kill_process_tree(pid, timeout_sec=10.0):
-                logger.warning("kill_process_tree 失败，回退 terminate")
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-        else:
-            proc.send_signal(signal.SIGTERM)
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+        with self.lock:
+            task = self.store.get_task(task_id)
+            if task is None:
+                return None
+            if task["status"] == "queued":
+                return self.store.update_task(task_id, status="pending", queue_order=0)
+            if task["status"] != "running":
+                raise TaskConflict("任务未在运行或排队")
+            proc = self._procs.get(task_id)
+            if not stop_training_process(task, self.root, proc):
+                raise TaskConflict("无法确认训练进程身份或退出状态，已保留任务，请检查进程")
+            result = self.store.update_task(
+                task_id, status="stopped", finished_at=datetime.now(timezone.utc).isoformat(),
+            )
+            if proc is None:
+                # No watcher survives a dashboard restart.
+                self.dispatch()
+            return result
 
-        return self.store.update_task(
-            task_id, status="stopped",
-            finished_at=datetime.now(timezone.utc).isoformat(),
-        )
-
-    def _watch_process(self, task_id: str, proc: subprocess.Popen[str],
-                       log_file: Any) -> None:
-        """后台线程：等待子进程结束，更新任务状态，然后自动拉起队列中下一个任务。"""
-        try:
-            proc.wait()
-        finally:
-            log_file.close()
+    def _watch_process(self, task_id: str, proc: subprocess.Popen[str]) -> None:
+        code = proc.wait()
+        with self.lock:
             self._procs.pop(task_id, None)
-            gpu_release("train")
-
-        current = self.store.get_task(task_id)
-        if current and current["status"] == "stopped":
-            logger.info("任务 %s 已被手动停止，跳过状态覆盖", task_id)
-            self._start_next_queued()
-            return
-
-        status = "completed" if proc.returncode == 0 else "failed"
-        self.store.update_task(
-            task_id, status=status,
-            finished_at=datetime.now(timezone.utc).isoformat(),
-        )
-        logger.info("任务 %s 已结束 (%s)，检查排队任务...", task_id, status)
-        self._start_next_queued()
-
-    def _start_next_queued(self) -> None:
-        """从任务列表中找到最早的 queued 任务并启动。"""
-        tasks = self.store.list_tasks()
-
-        running = [t for t in tasks if t["status"] == "running"]
-        if running:
-            return
-
-        queued = self.store.list_queued_tasks_global()
-        if not queued:
-            logger.info("队列为空，无待执行任务")
-            return
-
-        next_task = queued[0]
-        logger.info("自动启动排队任务: %s (%s)", next_task["name"], next_task["id"])
-        result = self.start_task(next_task["id"])
-        if result and self._on_task_started:
-            self._on_task_started(next_task["id"], next_task["metrics_log"])
+            self._watchers.pop(task_id, None)
+            try:
+                current = self.store.get_task(task_id)
+                if current and current["status"] == "running":
+                    self.store.update_task(
+                        task_id, status="completed" if code == 0 else "failed",
+                        finished_at=datetime.now(timezone.utc).isoformat(),
+                    )
+            finally:
+                gpu_release("train")
+            self.dispatch()
 
     def sync_metrics(self, task_id: str) -> None:
         """从 metrics.jsonl 同步当前 epoch 到任务元数据。"""
@@ -265,46 +252,45 @@ class TaskManager:
     def _orphan_check_loop(self, interval: float) -> None:
         while not self._orphan_stop.is_set():
             try:
-                self._check_orphaned_tasks()
+                self.reconcile()
             except Exception:
                 logger.exception("孤儿任务巡检异常")
             self._orphan_stop.wait(interval)
 
-    def _check_orphaned_tasks(self) -> None:
-        """检查状态为 running 但不在 _procs 中的任务（看板重启后遗留），
-        如果其进程已退出则更新状态。"""
-        for task in self.store.list_tasks():
-            if task["status"] != "running":
-                continue
-            if task["id"] in self._procs:
-                continue
+    def reconcile(self) -> None:
+        """Reconcile all detached workers before considering another launch."""
+        with self.lock:
+            for task in self.store.list_tasks():
+                if task["status"] != "running":
+                    continue
+                if task["id"] in self._procs:
+                    continue
 
-            pid = task.get("pid")
-            if pid and _is_pid_alive(pid):
-                continue
+                pid = task.get("pid")
+                if pid and _is_pid_alive(pid):
+                    continue
 
-            ml = MetricsLogger(task["metrics_log"])
-            rows = ml.read_all()
+                ml = MetricsLogger(task["metrics_log"])
+                rows = ml.read_all()
 
-            if rows:
-                last = rows[-1]
-                epoch = last.get("epoch", 0)
-                total = last.get("total_epochs", task.get("total_epochs", 0))
-                early_stopped = last.get("early_stopped", False)
-                new_status = "completed" if (epoch >= total or early_stopped) else "stopped"
-            else:
-                new_status = "stopped"
+                if rows:
+                    last = rows[-1]
+                    epoch = last.get("epoch", 0)
+                    total = last.get("total_epochs", task.get("total_epochs", 0))
+                    early_stopped = last.get("early_stopped", False)
+                    new_status = "completed" if (epoch >= total or early_stopped) else "stopped"
+                else:
+                    new_status = "stopped"
 
-            self.store.update_task(
-                task["id"],
-                status=new_status,
-                current_epoch=rows[-1].get("epoch", 0) if rows else task.get("current_epoch", 0),
-                finished_at=datetime.now(timezone.utc).isoformat(),
-            )
-            logger.info("孤儿任务 %s 状态更新为 %s", task["id"], new_status)
+                self.store.update_task(
+                    task["id"],
+                    status=new_status,
+                    current_epoch=rows[-1].get("epoch", 0) if rows else task.get("current_epoch", 0),
+                    finished_at=datetime.now(timezone.utc).isoformat(),
+                )
+                logger.info("孤儿任务 %s 状态更新为 %s", task["id"], new_status)
 
-            if new_status in ("completed", "stopped", "failed"):
-                self._start_next_queued()
+            self.dispatch()
 
     def cleanup(self) -> None:
         """看板关闭时释放引用，但不终止训练子进程，让其独立继续运行。"""

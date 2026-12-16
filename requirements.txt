@@ -18,6 +18,7 @@ datasets>=2.16.0
 
 # ---- 训练看板 ----
 fastapi>=0.110.0
+psutil>=5.9.0
 python-multipart>=0.0.9
 uvicorn[standard]>=0.29.0
 # 告警 TRN_GPU_IDLE 后可选线程栈 dump（看板日志）；未安装则跳过并打 warning

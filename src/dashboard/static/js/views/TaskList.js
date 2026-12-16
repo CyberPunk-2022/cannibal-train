@@ -232,7 +232,8 @@ const TaskList = {
     },
     async cancelQueue(id) {
       try {
-        await fetch(`/api/tasks/${id}/stop`, { method: 'POST' })
+        const resp = await fetch(`/api/tasks/${id}/stop`, { method: 'POST' })
+        if (!resp.ok) return msg.error(await parseApiError(resp))
         await this.loadTasks()
         if (this._sortable) { this._sortable.destroy(); this._sortable = null }
         msg.info('已取消排队')
@@ -242,7 +243,8 @@ const TaskList = {
     },
     async stopTask(id) {
       try {
-        await fetch(`/api/tasks/${id}/stop`, { method: 'POST' })
+        const resp = await fetch(`/api/tasks/${id}/stop`, { method: 'POST' })
+        if (!resp.ok) return msg.error(await parseApiError(resp))
         await this.loadTasks()
         msg.warning('任务已停止')
       } catch (e) {
@@ -252,7 +254,8 @@ const TaskList = {
     async deleteTask(id) {
       try {
         await ElementPlus.ElMessageBox.confirm('确定删除此任务？', '确认', { type: 'warning' })
-        await fetch(`/api/tasks/${id}`, { method: 'DELETE' })
+        const resp = await fetch(`/api/tasks/${id}`, { method: 'DELETE' })
+        if (!resp.ok) return msg.error(await parseApiError(resp))
         await this.loadTasks()
         if (this._sortable) { this._sortable.destroy(); this._sortable = null }
         msg.success('已删除')

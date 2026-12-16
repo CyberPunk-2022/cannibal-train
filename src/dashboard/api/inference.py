@@ -12,7 +12,7 @@ from typing import Any
 import cv2
 from fastapi import APIRouter, HTTPException, Query
 
-from src.dashboard.core.eval_lock import check_can_start_eval, set_eval_in_progress
+from src.dashboard.core.eval_lock import check_can_start_eval
 from src.dashboard.core.global_gpu_slot import release as gpu_release
 from src.dashboard.core.global_gpu_slot import try_acquire as gpu_try_acquire
 from src.evaluation import evaluate_checkpoint, draw_boxes_on_image
@@ -55,7 +55,6 @@ def get_predictions(
     if not gpu_try_acquire("inference"):
         raise HTTPException(409, "GPU 正被占用，请稍后再试")
 
-    set_eval_in_progress(True)
     try:
         config = task["config"]
         train = config.get("train") or {}
@@ -175,7 +174,6 @@ def get_predictions(
     except Exception as e:
         raise HTTPException(500, f"推理失败: {e}")
     finally:
-        set_eval_in_progress(False)
         gpu_release("inference")
         if _manager:
-            _manager._start_next_queued()
+            _manager.dispatch()

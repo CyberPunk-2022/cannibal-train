@@ -3,26 +3,11 @@
 """
 from __future__ import annotations
 
-import threading
 from typing import Any
 
 from fastapi import HTTPException
 
-from .global_gpu_slot import current_holder, is_busy
-
-_lock = threading.Lock()
-_eval_in_progress = False
-
-
-def set_eval_in_progress(flag: bool) -> None:
-    with _lock:
-        global _eval_in_progress
-        _eval_in_progress = flag
-
-
-def is_eval_in_progress() -> bool:
-    with _lock:
-        return _eval_in_progress
+from .global_gpu_slot import is_busy
 
 
 def check_can_start_eval(store: Any) -> None:
@@ -38,19 +23,3 @@ def check_can_start_eval(store: Any) -> None:
             409,
             "GPU 正被其他评估、推理或训练占用，请稍后再试",
         )
-
-
-def check_can_start_training() -> None:
-    """GPU 槽位非空或旧式「评估进行中」标记为真时不可启动训练。"""
-    if is_eval_in_progress():
-        raise HTTPException(
-            409,
-            "当前有评估或推理正在进行，请等待完成后再启动训练，否则 GPU 可能过载",
-        )
-    if is_busy():
-        raise HTTPException(
-            409,
-            "GPU 正被占用，请等待当前训练/评估/推理结束后再启动训练",
-        )
-
-

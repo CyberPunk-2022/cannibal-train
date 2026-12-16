@@ -20,10 +20,11 @@ from fastapi import APIRouter, Body, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from ..core.dataset_service import build_data_config_dict
-from ..core.eval_lock import check_can_start_eval, set_eval_in_progress
+from ..core.eval_lock import check_can_start_eval
 from ..core.global_gpu_slot import release as gpu_release
 from ..core.global_gpu_slot import try_acquire as gpu_try_acquire
 from ..core.scenario_registry import assert_detection
+from ..core.manager import TaskConflict
 from src.evaluation import evaluate_checkpoint
 from src.utils import merge_config
 
@@ -121,7 +122,6 @@ def start_eval(
         }
 
     def _run() -> None:
-        set_eval_in_progress(True)
         try:
             log_file = open(log_path, "w", encoding="utf-8", buffering=1)
             log_file.write(f"[INFO] 开始在 {split} 集上评估，加载 checkpoint...\n")
@@ -154,9 +154,8 @@ def start_eval(
                     _eval_jobs[task_id]["error"] = str(e)
                     _eval_jobs[task_id]["metrics"] = None
         finally:
-            set_eval_in_progress(False)
             gpu_release("eval")
-            _manager._start_next_queued()
+            _manager.dispatch()
             with _eval_jobs_lock:
                 if task_id in _eval_jobs:
                     _eval_jobs[task_id]["running"] = False
@@ -228,7 +227,6 @@ def get_eval(
     if not gpu_try_acquire("eval"):
         raise HTTPException(409, "GPU 正被占用，请稍后再试")
 
-    set_eval_in_progress(True)
     metrics: dict[str, Any] | None = None
     try:
         config = task["config"]
@@ -239,9 +237,8 @@ def get_eval(
     except Exception as e:
         raise HTTPException(500, f"评估失败: {e}") from e
     finally:
-        set_eval_in_progress(False)
         gpu_release("eval")
-        _manager._start_next_queued()
+        _manager.dispatch()
 
     if metrics is None:
         raise HTTPException(500, "评估无结果")
@@ -400,14 +397,13 @@ def resume_task(task_id: str, req: ResumeRequest = Body(default=ResumeRequest())
 
 @router.post("/{task_id}/stop")
 def stop_task(task_id: str) -> dict[str, Any]:
-    task = _store.get_task(task_id)
-    if task is None:
+    try:
+        result = _manager.stop_task(task_id)
+    except TaskConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if result is None:
         raise HTTPException(404, "任务不存在")
-    if task["status"] == "queued":
-        result = _store.update_task(task_id, status="pending", queue_order=0)
-        return result or task
-    result = _manager.stop_task(task_id)
-    return result or task
+    return result
 
 
 class QueueOrderRequest(BaseModel):
@@ -422,63 +418,65 @@ class TaskUpdateRequest(BaseModel):
 
 @router.put("/queue-order")
 def update_queue_order(req: QueueOrderRequest) -> dict[str, str]:
-    for idx, tid in enumerate(req.task_ids, start=1):
-        task = _store.get_task(tid)
-        if task and task["status"] == "queued":
-            _store.update_task(tid, queue_order=idx)
-    return {"detail": "ok"}
+    with _manager.lock:
+        for idx, tid in enumerate(req.task_ids, start=1):
+            task = _store.get_task(tid)
+            if task and task["status"] == "queued":
+                _store.update_task(tid, queue_order=idx)
+        return {"detail": "ok"}
 
 
 @router.patch("/{task_id}")
 def update_task(task_id: str, req: TaskUpdateRequest) -> dict[str, Any]:
     """更新未启动 / 排队任务的训练参数。"""
-    task = _store.get_task(task_id)
-    if task is None:
-        raise HTTPException(404, "任务不存在")
-    if task["status"] not in ("pending", "queued"):
-        raise HTTPException(400, "仅支持修改等待中或排队中的任务")
+    with _manager.lock:
+        task = _store.get_task(task_id)
+        if task is None:
+            raise HTTPException(404, "任务不存在")
+        if task["status"] not in ("pending", "queued"):
+            raise HTTPException(400, "仅支持修改等待中或排队中的任务")
 
-    config = dict(task.get("config") or {})
-    overrides: dict[str, Any] = {}
-    if req.train is not None:
-        overrides["train"] = req.train
-    if req.optimizer is not None:
-        overrides["optimizer"] = req.optimizer
+        config = dict(task.get("config") or {})
+        overrides: dict[str, Any] = {}
+        if req.train is not None:
+            overrides["train"] = req.train
+        if req.optimizer is not None:
+            overrides["optimizer"] = req.optimizer
 
-    if overrides:
-        _deep_update(config, overrides)
+        if overrides:
+            _deep_update(config, overrides)
 
-    # 同步 total_epochs，使前端「总 Epochs」显示与 config.train.epochs 一致
-    total_epochs = config.get("train", {}).get("epochs", task.get("total_epochs"))
-    updated = _store.update_task(task_id, config=config, total_epochs=total_epochs)
-    return updated or task
+        # 同步 total_epochs，使前端「总 Epochs」显示与 config.train.epochs 一致
+        total_epochs = config.get("train", {}).get("epochs", task.get("total_epochs"))
+        updated = _store.update_task(task_id, config=config, total_epochs=total_epochs)
+        return updated or task
 
 
 @router.delete("/{task_id}")
 def delete_task(task_id: str) -> dict[str, str]:
-    task = _store.get_task(task_id)
-    if task is None:
-        raise HTTPException(404, "任务不存在")
-    if task["status"] in ("running", "queued"):
-        _manager.stop_task(task_id)
-        time.sleep(2)  # 等待进程释放文件句柄后再删目录
+    with _manager.lock:
+        task = _store.get_task(task_id)
+        if task is None:
+            raise HTTPException(404, "任务不存在")
+        if task["status"] in ("running", "queued"):
+            stop_task(task_id)
 
-    output_dir = task.get("output_dir")
-    if output_dir:
-        out_path = Path(output_dir).resolve()
-        if out_path.exists():
-            for attempt in range(2):
-                try:
-                    shutil.rmtree(out_path)
-                    break
-                except OSError as e:
-                    if attempt == 0:
-                        time.sleep(1)
-                    else:
-                        logger.warning("删除任务目录失败 %s: %s", out_path, e)
+        output_dir = task.get("output_dir")
+        if output_dir:
+            out_path = Path(output_dir).resolve()
+            if out_path.exists():
+                for attempt in range(2):
+                    try:
+                        shutil.rmtree(out_path)
+                        break
+                    except OSError as e:
+                        if attempt == 0:
+                            time.sleep(1)
+                        else:
+                            logger.warning("删除任务目录失败 %s: %s", out_path, e)
 
-    _store.delete_task(task_id)
-    return {"detail": "已删除"}
+        _store.delete_task(task_id)
+        return {"detail": "已删除"}
 
 
 def _deep_update(base: dict, overrides: dict) -> None:
