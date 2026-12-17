@@ -80,11 +80,138 @@ const YangMarkdown = (() => {
   }
 })()
 
+// Keep the preferred rectangle separate from the visible one. Temporarily
+// shrinking the browser or opening a phone keyboard must not overwrite it.
+const YangWindow = (() => {
+  const key = 'cannibal-train.laoyang.window.v1'
+  const clamp = (n, min, max) => Math.min(max, Math.max(min, n))
+  function viewport() {
+    const v = window.visualViewport
+    return { x: v?.offsetLeft || 0, y: v?.offsetTop || 0,
+      w: v?.width || window.innerWidth, h: v?.height || window.innerHeight }
+  }
+  function fit(view, preferred, maximized = false) {
+    const { x, y, w, h } = view
+    const narrow = w <= 560
+    const maxW = Math.max(1, w - 20), maxH = Math.max(1, h - 20)
+    if (maximized) return { x:x+10, y:y+10, w:maxW, h:maxH }
+    const width = clamp(preferred?.w ?? (narrow ? maxW : 405), 320, maxW)
+    const height = clamp(preferred?.h ?? (narrow ? 660 : Math.min(635, h-52)), 360, maxH)
+    return {
+      x:clamp(preferred?.x ?? x+w-width-(narrow ? 10 : 24), x+10, x+w-width-10),
+      y:clamp(preferred?.y ?? y+h-height-(narrow ? 10 : 20), y+10, y+h-height-10),
+      w:width, h:height,
+    }
+  }
+  function adjust(view, box, edge, dx, dy) {
+    if (!edge) return fit(view, { ...box, x:box.x+dx, y:box.y+dy })
+    // The opposite edge stays anchored even at the minimum size.
+    let { x, y, w, h } = box
+    const right = x+w, bottom = y+h
+    if (edge.includes('w')) x = clamp(x+dx, view.x+10, right-Math.min(320,w))
+    if (edge.includes('n')) y = clamp(y+dy, view.y+10, bottom-Math.min(360,h))
+    w = edge.includes('e') ? clamp(w+dx,320,view.x+view.w-x-10) : right-x
+    h = edge.includes('s') ? clamp(h+dy,360,view.y+view.h-y-10) : bottom-y
+    return fit(view, {x,y,w,h})
+  }
+  function read() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(key))
+      const r = saved?.rect
+      if (r == null || [r.x,r.y,r.w,r.h].every(Number.isFinite)) return saved
+    } catch {}
+  }
+  return {
+    data() {
+      const saved = read()
+      return { view:viewport(), preferred:saved?.rect || null, maximized:saved?.maximized === true,
+        gesture:null, edges:['n','e','s','w','nw','ne','sw','se'] }
+    },
+    computed: {
+      windowRect() { return fit(this.view, this.preferred, this.maximized) },
+      windowStyle() {
+        if (!this.opened) return null
+        const { x,y,w,h } = this.windowRect
+        return { left:x+'px', top:y+'px', width:w+'px', height:h+'px', right:'auto', bottom:'auto' }
+      },
+    },
+    mounted() {
+      window.addEventListener('resize', this.fitViewport)
+      window.visualViewport?.addEventListener('resize', this.fitViewport)
+      window.visualViewport?.addEventListener('scroll', this.fitViewport)
+    },
+    beforeUnmount() {
+      window.removeEventListener('resize', this.fitViewport)
+      window.visualViewport?.removeEventListener('resize', this.fitViewport)
+      window.visualViewport?.removeEventListener('scroll', this.fitViewport)
+    },
+    watch: {
+      windowRect(box, prev) {
+        if (prev.w === box.w && prev.h === box.h) return
+        const el = this.$refs.flow
+        if (el && this.events.length && el.scrollHeight - el.scrollTop - el.clientHeight < 48) this.scroll()
+      },
+    },
+    methods: {
+      fitViewport() { this.view = viewport() },
+      saveWindow() {
+        try {
+          if (this.preferred || this.maximized) {
+            localStorage.setItem(key, JSON.stringify({rect:this.preferred, maximized:this.maximized}))
+          } else localStorage.removeItem(key)
+        } catch {}
+      },
+      resetWindow() {
+        this.preferred = null
+        this.maximized = false
+        this.saveWindow()
+      },
+      toggleMax() {
+        this.maximized = !this.maximized
+        this.saveWindow()
+      },
+      beginWindow(e, edge = '') {
+        if (this.gesture || this.maximized || !e.isPrimary || e.button !== 0 || e.target.closest('button')) return
+        e.preventDefault()
+        e.currentTarget.setPointerCapture(e.pointerId)
+        this.gesture = { id:e.pointerId, edge, x:e.clientX, y:e.clientY, box:this.windowRect, original:this.preferred }
+      },
+      moveWindow(e) {
+        const g = this.gesture
+        if (!g || e.pointerId !== g.id) return
+        const dx = e.clientX-g.x, dy = e.clientY-g.y
+        if (!dx && !dy && this.preferred === g.original) return
+        this.preferred = adjust(this.view, g.box, g.edge, dx, dy)
+      },
+      endWindow(e) {
+        const g = this.gesture
+        if (!g || e.pointerId !== g.id) return
+        if (e.type === 'pointercancel') this.preferred = g.original
+        this.gesture = null
+        this.saveWindow()
+      },
+      windowKey(e) {
+        if (e.key === 'Home') { e.preventDefault(); this.resetWindow(); return }
+        if (this.maximized || !['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key)) return
+        e.preventDefault()
+        const dx = e.key === 'ArrowLeft' ? -16 : e.key === 'ArrowRight' ? 16 : 0
+        const dy = e.key === 'ArrowUp' ? -16 : e.key === 'ArrowDown' ? 16 : 0
+        const r = this.windowRect
+        this.preferred = e.shiftKey ? fit(this.view, {...r, w:r.w+dx, h:r.h+dy}) : adjust(this.view,r,'',dx,dy)
+        this.saveWindow()
+      },
+    },
+  }
+})()
+
 const Laoyang = {
+  mixins: [YangWindow],
   inject: ['projectState'],
   components: { YangSprite, YangMarkdown },
   template: `
-    <div class="ly-root" @keydown.esc="close">
+    <div class="ly-root" :style="windowStyle" :class="{'ly-adjusting':gesture,'ly-max':maximized && opened}"
+         @keydown.esc="close" @pointermove="moveWindow" @pointerup="endWindow"
+         @pointercancel="endWindow" @lostpointercapture="endWindow">
       <button v-if="!opened" ref="pet" class="ly-pet" type="button" @click="open"
               aria-label="问问老杨" aria-haspopup="dialog" :class="{'ly-busy':progress}">
         <span class="ly-hint">问问老杨</span>
@@ -96,15 +223,23 @@ const Laoyang = {
         <span v-if="unread" class="ly-unread"></span>
       </button>
       <section v-else role="dialog" aria-labelledby="ly-title" class="ly-panel">
-        <header class="ly-header">
+        <header class="ly-header" @pointerdown="beginWindow($event)" @dblclick="!$event.target.closest('button') && toggleMax()">
           <div class="ly-avatar"><yang-sprite></yang-sprite></div>
-          <div class="ly-heading"><strong id="ly-title">老杨</strong>
+          <div class="ly-heading" tabindex="0" @keydown="windowKey" title="拖动窗口，双击切换最大化"
+               aria-label="方向键移动，Shift 加方向键调整大小，Home 恢复默认布局">
+            <strong id="ly-title">老杨</strong>
             <span><i :class="{online:configured && !offline}"></i>{{ offline ? '服务未连接' : progress || (configured ? '实验助手' : '待连接模型') }} · {{ projectName }}</span>
           </div>
           <button type="button" class="ly-icon" aria-label="新对话" title="新对话" :disabled="!!progress || offline" @click="newChat">
             <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
           <button type="button" class="ly-icon" aria-label="模型设置" title="模型设置" @click="toggleSettings">
             <svg viewBox="0 0 24 24"><path d="M4 7h5m4 0h7M4 17h8m4 0h4"/><circle cx="11" cy="7" r="2.3"/><circle cx="14" cy="17" r="2.3"/></svg></button>
+          <button v-if="preferred && !maximized" type="button" class="ly-icon" aria-label="恢复默认布局" title="恢复默认布局" @click="resetWindow">
+            <svg viewBox="0 0 24 24"><path d="M4 5v5h5 M4.5 10a8 8 0 1 1 1.2 7"/></svg></button>
+          <button type="button" class="ly-icon" :aria-label="maximized ? '还原窗口' : '最大化窗口'"
+                  :title="maximized ? '还原窗口' : '最大化窗口'" @click="toggleMax">
+            <svg viewBox="0 0 24 24"><path v-if="maximized" d="M4 8h12v12H4z M8 8V4h12v12h-4"/>
+              <path v-else d="M4 10V4h6 M14 4h6v6 M20 14v6h-6 M10 20H4v-6"/></svg></button>
           <button type="button" class="ly-icon" aria-label="收起对话" title="收起" @click="close">
             <svg viewBox="0 0 24 24"><path d="M5 9l7 7 7-7"/></svg></button>
         </header>
@@ -164,6 +299,10 @@ const Laoyang = {
           </div>
         </div>
       </section>
+      <template v-if="opened && !maximized">
+        <span v-for="edge in edges" :key="edge" class="ly-resize" :class="'ly-resize-'+edge" aria-hidden="true"
+              title="拖动调整大小" @pointerdown="beginWindow($event, edge)"></span>
+      </template>
     </div>`,
   data: () => ({
     opened: false, configured: false, offline: false, alternate: false, settings: false,
@@ -224,6 +363,7 @@ const Laoyang = {
       this.$refs.draft?.focus()
     },
     close() {
+      if (this.gesture) this.endWindow({pointerId:this.gesture.id})
       this.opened = this.settings = false
       this.secret = ''
       this.$nextTick(() => this.$refs.pet?.focus({preventScroll:true}))

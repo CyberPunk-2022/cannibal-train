@@ -36,13 +36,39 @@
 @keyframes ly-wave {from{transform:rotate(-8deg)}to{transform:rotate(24deg)}}
 @keyframes ly-hop {30%{transform:translateY(-10px)}60%{transform:translateY(0)}76%{transform:translateY(-4px)}}
 @keyframes ly-twinkle {to{transform:scale(.7) rotate(40deg)}}
-.ly-panel {display:flex;flex-direction:column;width:min(405px,calc(100vw - 32px));height:min(635px,calc(100vh - 52px));
-  height:min(635px,calc(100dvh - 52px));background:var(--ly-paper);border:1px solid var(--ly-line);
+.ly-panel {display:flex;flex-direction:column;width:100%;height:100%;container-type:size;
+  background:var(--ly-paper);border:1px solid var(--ly-line);
   box-shadow:0 18px 65px #0d2e5627,0 4px 14px #162e5312;border-radius:22px;overflow:hidden;
   animation:ly-open .2s ease-out;transform-origin:bottom right}
 @keyframes ly-open {from{opacity:0;transform:translateY(12px) scale(.975)}}
 .ly-header,.ly-bar,.ly-decisions,.ly-setup form {display:flex;align-items:center;gap:6px}
-.ly-header {padding:15px 14px 14px 18px;border-bottom:1px solid var(--ly-line)}
+.ly-header {padding:15px 14px 14px 18px;border-bottom:1px solid var(--ly-line);cursor:grab;user-select:none;touch-action:none}
+.ly-header button {touch-action:manipulation}
+.ly-heading:focus-visible {outline:2px solid var(--ly-primary);outline-offset:3px;border-radius:4px}
+.ly-heading strong::after {content:'';display:inline-block;width:10px;height:15px;margin-left:9px;vertical-align:-1px;
+  background:radial-gradient(circle,var(--ly-sub) 1.1px,transparent 1.35px) 0 0/5px 5px;opacity:.42}
+.ly-header:hover .ly-heading strong::after {opacity:.85}
+.ly-max .ly-header {cursor:default}
+.ly-max .ly-heading strong::after {display:none}
+.ly-adjusting {user-select:none}
+.ly-adjusting .ly-header {cursor:grabbing}
+.ly-adjusting .ly-panel {animation:none}
+.ly-resize {position:absolute;display:block;touch-action:none;user-select:none;z-index:1}
+.ly-resize-n,.ly-resize-s {left:18px;right:18px;height:10px;cursor:ns-resize}
+.ly-resize-e,.ly-resize-w {top:18px;bottom:18px;width:10px;cursor:ew-resize}
+.ly-resize-n {top:-5px}
+.ly-resize-s {bottom:-5px}
+.ly-resize-w {left:-5px}
+.ly-resize-e {right:-5px}
+.ly-resize-nw,.ly-resize-se,.ly-resize-sw,.ly-resize-ne {width:24px;height:24px}
+.ly-resize-nw {left:-3px;top:-3px;cursor:nwse-resize}
+.ly-resize-se {right:-3px;bottom:-3px;cursor:nwse-resize}
+.ly-resize-ne {right:-3px;top:-3px;cursor:nesw-resize}
+.ly-resize-sw {left:-3px;bottom:-3px;cursor:nesw-resize}
+.ly-resize-se::after,.ly-resize-nw::after {content:'';position:absolute;inset:7px;color:var(--ly-sub);opacity:.6;
+  background:linear-gradient(135deg,transparent 36%,currentColor 37% 44%,transparent 45% 58%,currentColor 59% 66%,transparent 67%)}
+.ly-resize-nw::after {transform:rotate(180deg);opacity:.35}
+.ly-resize:hover::after,.ly-resize:active::after {color:var(--ly-primary);opacity:1}
 .ly-avatar {width:44px;height:44px;padding:4px;border-radius:15px;background:var(--ly-focus)}
 .ly-heading {flex:1;min-width:0;display:grid;line-height:1.55;margin-left:5px}
 .ly-heading strong {font-size:17px}
@@ -92,9 +118,40 @@
 .ly-thinking i:nth-child(2){animation-delay:.15s}
 .ly-thinking i:nth-child(3){animation-delay:.3s;margin-right:8px}
 @keyframes ly-pulse {50%{transform:translateY(-3px);opacity:.45}}
+@container (max-width:380px) {
+  .ly-header {padding:12px;gap:3px}
+  .ly-header .ly-icon {width:28px}
+  .ly-header .ly-avatar {width:36px;height:36px;border-radius:11px}
+  .ly-heading strong {font-size:16px}
+  .ly-flow {padding:12px}
+  .ly-composer,.ly-setup {margin:0 10px 10px;padding:9px}
+}
+@container (max-height:610px) {
+  .ly-intro {padding:2px 0}
+  .ly-intro .ly-sprite {width:50px}
+  .ly-intro h3 {font-size:18px;margin:5px 0 0}
+  .ly-prompts {margin-top:14px;gap:7px}
+  .ly-prompts button {padding:8px 11px}
+}
+@container (max-height:520px) {
+  .ly-intro .ly-sprite {display:none}
+  .ly-intro h3 {margin-top:0}
+  .ly-flow {padding:10px 14px}
+}
+@container (max-height:460px) {
+  .ly-intro h3,.ly-intro p {display:none}
+  .ly-prompts {margin:0 auto;gap:5px}
+  .ly-prompts button {padding:5px 9px}
+}
+@container (max-height:410px){
+  .ly-header {padding-top:6px;padding-bottom:6px}
+  .ly-composer {padding:6px 9px;margin-bottom:9px}
+  .ly-composer textarea {height:25px}
+  .ly-setup {max-height:32vh;overflow:auto}
+}
 @media(max-width:560px){
   .ly-root {right:10px;bottom:calc(10px + env(safe-area-inset-bottom))}
-  .ly-panel {width:calc(100vw - 20px);height:min(660px,calc(100dvh - 22px - env(safe-area-inset-bottom)));border-radius:18px}
+  .ly-panel {border-radius:18px}
   .ly-root .ly-pet {width:72px;height:80px}
   .ly-panel textarea,.ly-panel input {font-size:16px}
   .ly-prompts button {font-size:13px}
