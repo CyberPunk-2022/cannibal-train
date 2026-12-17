@@ -149,6 +149,8 @@ python scripts/export_compare.py --split test --output output/compare.md --pairs
 
 ## 训练看板（Web Dashboard）
 
+可选用[实验助手「老杨」](docs/laoyang.md)，在看板里通过流式对话比较实验、阅读代码、确认并创建训练任务。启用时由助手提供 8003 页面，训练看板在内部端口 18003 单独运行。
+
 ### 多项目与 GPU 全局调度
 
 - **项目**：`GET/POST/PATCH/DELETE /api/projects`；首次启动会在 SQLite 中创建**默认项目**（名称为“默认项目”，slug 为 `default`），已有项目保留原名称与 slug，新建项目默认数据目录一般为 `data/projects/<项目ID>/`。

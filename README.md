@@ -149,6 +149,8 @@ python scripts/export_compare.py --split test --output output/compare.md --pairs
 
 ## Web dashboard
 
+[Set up the optional Laoyang assistant](docs/laoyang.md) to discuss experiments, inspect code and approve training jobs in a streaming chat. The assistant serves the UI on port 8003 and connects to a single dashboard on port 18003.
+
 ### Multi-project and global GPU scheduling
 
 - **Projects**: `GET/POST/PATCH/DELETE /api/projects`; first boot seeds a **default project** named `默认项目` with slug `default`. Existing project names and slugs are preserved. New projects default data under `data/projects/<project_id>/`.

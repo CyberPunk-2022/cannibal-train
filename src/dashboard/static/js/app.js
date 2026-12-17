@@ -114,7 +114,7 @@ const app = createApp({
             const t = setTimeout(() => ctrl.abort(), 3000)
             const r = await fetch('/api/tasks', { signal: ctrl.signal })
             clearTimeout(t)
-            if (r.ok) { clearInterval(healthTimer); location.reload() }
+            if (r.ok) { clearInterval(healthTimer); loadProjectsForSidebar() }
           } catch {}
         }, POLL_INTERVAL_HEALTH)
       }
@@ -159,6 +159,7 @@ for (const [key, comp] of Object.entries(icons)) {
 app.component('metrics-chart', MetricsChart)
 app.component('log-viewer', LogViewer)
 app.component('config-form', ConfigForm)
+app.component('laoyang-pet', Laoyang)
 
 router.onError((err) => {
   console.error('[Router Error]', err)
