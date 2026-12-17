@@ -19,3 +19,7 @@ nul
 /data/projects/*
 !/data/projects/.gitkeep
 **/dashboard.sqlite*
+
+# Assistant runtime data and per-project guides
+**/assistant.sqlite*
+**/projects/*/PROJECT.md

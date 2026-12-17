@@ -243,7 +243,50 @@ const Laoyang = {
           <button type="button" class="ly-icon" aria-label="收起对话" title="收起" @click="close">
             <svg viewBox="0 0 24 24"><path d="M5 9l7 7 7-7"/></svg></button>
         </header>
-        <div class="ly-flow" ref="flow" aria-live="polite">
+        <div v-if="bookOpen" class="ly-flow ly-book">
+          <div class="ly-book-title">
+            <strong>项目记忆</strong>
+            <button @click="readBook" :disabled="bookBusy">刷新</button>
+            <button @click="closeBook">返回对话</button>
+          </div>
+          <p v-if="bookError" class="ly-error" role="alert">{{ bookError }}</p>
+          <p v-if="!book && bookBusy" aria-live="polite">正在核对项目资料…</p>
+          <template v-if="book">
+            <article>
+              <b>实时快照</b><small>每轮更新 · {{ new Date(book.facts.at).toLocaleTimeString() }}</small>
+              <div v-if="book.facts.project?.class_names?.length">{{ book.facts.project.class_names.join(' · ') }}</div>
+              <div v-if="book.facts.current_manifests">
+                <span v-for="(value,key) in book.facts.current_manifests" :key="key" class="ly-split">{{ key }} {{ value.count }}</span>
+              </div>
+              <div v-if="book.facts.experiments">登记 {{ book.facts.experiments.registered }} 次实验，类别和顺序一致 {{ book.facts.experiments.same_class_order }} 次</div>
+              <small v-if="book.facts.source">代码 {{ book.facts.source.head }} · 索引 {{ book.facts.source.indexed }} 个文件</small>
+              <small v-if="book.facts.unavailable.length">暂缺 {{ book.facts.unavailable.join('、') }}</small>
+            </article>
+            <details v-if="book.guide"><summary>项目手册</summary><yang-markdown :text="book.guide" /></details>
+            <div class="ly-book-title"><b>长期记忆 · {{ book.memories.length }}</b></div>
+            <p v-if="!book.enabled">自动提取和召回已关闭。</p>
+            <p v-else-if="book.learning" aria-live="polite">正在整理上一轮对话…</p>
+            <p v-else-if="book.failed">上轮记忆整理失败，对话已保留。</p>
+            <p v-else-if="!book.memories.length">暂无记录。对话里的研究决定、实验发现和待验证假设会自动整理到这里。</p>
+            <article v-for="item in book.memories" :key="item.id">
+              <b>{{ kinds[item.kind] }}</b><small>{{ new Date(item.created*1000).toLocaleString() }}</small>
+              <div v-if="item.review.length" class="ly-review">待复核 · {{ item.review.join('、') }}</div>
+              <div>{{ item.summary }}</div>
+              <details><summary>查看依据</summary>
+                <blockquote>{{ item.quote }}</blockquote>
+                <div v-if="item.task_ids.length">任务 {{ item.task_ids.join('、') }}</div>
+                <small>数据 {{ item.versions.dataset || '未知' }} · 代码 {{ item.versions.code || '未知' }}</small>
+              </details>
+              <template v-if="forgetId === item.id">
+                <span>保留原对话，仅移除这条记忆？</span>
+                <button @click="forgetId=null">取消</button>
+                <button @click="readBook(item.id)" :disabled="bookBusy">确认忘记</button>
+              </template>
+              <button v-else @click="forgetId=item.id">忘记</button>
+            </article>
+          </template>
+        </div>
+        <div v-else class="ly-flow" ref="flow" aria-live="polite">
           <div v-if="!events.length" class="ly-intro">
             <yang-sprite></yang-sprite>
             <h3>你好，我是老杨！</h3>
@@ -292,6 +335,9 @@ const Laoyang = {
           <textarea rows="2" ref="draft" v-model="draft" maxlength="12000" aria-label="给老杨发消息"
                     placeholder="问问老杨…" @keydown.enter="enter"></textarea>
           <div class="ly-bar"><small>{{ taskId ? '当前任务 · '+taskId : '当前项目 · '+projectName }}</small>
+            <button class="ly-notes" type="button" v-if="!offline" @click="bookOpen ? closeBook() : readBook()"
+                    :aria-expanded="bookOpen" aria-label="项目记忆" title="项目手册、实时快照与长期记忆">
+              <svg viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5Q17 3 12 6v14"/></svg>记忆</button>
             <button class="ly-send" type="button" v-if="progress" @click="post('stop')" aria-label="停止回复"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" fill="currentColor" rx="2"/></svg></button>
             <button class="ly-send" type="button" v-else @click="send" :disabled="!draft.trim() || pending || offline" aria-label="发送消息">
               <svg viewBox="0 0 24 24"><path d="M12 19V5m-7 7 7-7 7 7"/></svg>
@@ -307,6 +353,8 @@ const Laoyang = {
   data: () => ({
     opened: false, configured: false, offline: false, alternate: false, settings: false,
     progress: '', pending: false, draft: '', secret: '', events: [], model: '', problem: '',
+    bookOpen: false, bookBusy: false, book: null, bookError: '', bookTurn: 0, forgetId: null,
+    kinds: { decision: '研究决定', finding: '实验发现', hypothesis: '待验证假设' },
     unread: false, timer: null, generation: 0, live: '',
     prompts: ['最近几次实验，哪个模型表现最好？', '下一轮消融实验该怎么设计？', '帮我规划一个新的训练任务'],
     labels: { waiting: '等你确认', approved: '已确认', running: '执行中', done: '已执行',
@@ -320,6 +368,7 @@ const Laoyang = {
   },
   watch: {
     pid() {
+      this.closeBook()
       this.stopStream()
       this.generation++
       this.events = []
@@ -329,8 +378,43 @@ const Laoyang = {
       if (this.opened) this.refresh()
     },
   },
-  beforeUnmount() { this.stopStream(); clearTimeout(this.timer) },
+  beforeUnmount() { this.closeBook(); this.stopStream(); clearTimeout(this.timer) },
   methods: {
+    closeBook() {
+      this.bookTurn++
+      clearTimeout(this._bookTimer)
+      this.bookOpen = this.bookBusy = false
+      this.book = this.forgetId = null
+      this.bookError = ''
+      this.scroll()
+    },
+    async readBook(item) {
+      if (this.bookBusy) return
+      const turn = ++this.bookTurn
+      const url = '/laoyang/'+this.pid
+      clearTimeout(this._bookTimer)
+      this.bookBusy = this.bookOpen = true
+      this.settings = false
+      this.secret = this.bookError = ''
+      try {
+        if (typeof item === 'number') {
+          const res = await fetch(url+'/forget/'+item, {method:'POST', headers:{'X-Laoyang':'1'}})
+          if (!res.ok) throw new Error('无法移除记忆，请刷新后重试')
+          if (turn !== this.bookTurn) return
+          this.forgetId = null
+        }
+        const res = await fetch(url+'/knowledge')
+        if (!res.ok) throw new Error('暂时无法读取项目资料')
+        const data = await res.json()
+        if (turn !== this.bookTurn) return
+        this.book = data
+        if (data.learning) this._bookTimer = setTimeout(() => this.readBook(), 3000)
+      } catch (e) {
+        if (turn === this.bookTurn) this.bookError = e.message
+      } finally {
+        if (turn === this.bookTurn) this.bookBusy = false
+      }
+    },
     stopStream() {
       this._source?.close()
       this._source = null
@@ -363,6 +447,7 @@ const Laoyang = {
       this.$refs.draft?.focus()
     },
     close() {
+      this.closeBook()
       if (this.gesture) this.endWindow({pointerId:this.gesture.id})
       this.opened = this.settings = false
       this.secret = ''
@@ -370,6 +455,7 @@ const Laoyang = {
     },
     scroll() { this.$nextTick(() => { const el = this.$refs.flow; if (el) el.scrollTop = el.scrollHeight }) },
     toggleSettings() {
+      if (this.bookOpen) this.closeBook()
       this.settings = !this.settings
       this.secret = ''
       if (this.settings) this.$nextTick(() => this.$refs.key?.focus())
@@ -383,6 +469,7 @@ const Laoyang = {
         this.$refs.key?.focus()
         return
       }
+      if (this.bookOpen) this.closeBook()
       const text = this.draft
       if (await this.post('send', {text, task_id:this.taskId}) && this.draft === text) this.draft = ''
     },
@@ -392,7 +479,7 @@ const Laoyang = {
       if (await this.post('key', {key:value})) { this.settings = false; this.$refs.draft?.focus() }
     },
     clearKey() { this.secret = ''; this.saveKey() },
-    async newChat() { if (await this.post('new')) { this.draft = ''; this.settings = false } },
+    async newChat() { this.closeBook(); if (await this.post('new')) { this.draft = ''; this.settings = false } },
     decide(e, approve) { this.post('action/'+e.id, {approve}) },
     refresh() { return this.post('') },
     async post(action, body) {
@@ -418,6 +505,7 @@ const Laoyang = {
         this.events = data.events
         this.model = data.model
         this.progress = data.progress
+        if (this.bookOpen && this.events.some(e => e.status === "waiting")) this.closeBook()
         if (this.progress && this.events.at(-1)?.role !== 'assistant') this.startStream()
         else this.stopStream()
         if (prev?.id !== data.events.at(-1)?.id || prev?.status !== data.events.at(-1)?.status) {

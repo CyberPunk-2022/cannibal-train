@@ -19,6 +19,8 @@ import psutil
 import yaml
 from pydantic import ConfigDict, create_model
 
+from . import experiments
+from .context import SKILLS, skill
 from .history import History
 
 TOOLS = {}
@@ -108,31 +110,70 @@ class Tools:
                     return task
         raise ValueError("未找到当前项目的任务")
 
-    @staticmethod
-    def summary(t):
-        cfg = t.get("config") or {}
-        result = {k: t.get(k) for k in ("id", "name", "status", "current_epoch", "total_epochs", "created_at")}
-        result["model"] = cfg.get("model", {}).get("name")
-        result["splits"] = cfg.get("split_hashes")
-        for split, entry in (t.get("eval_metrics") or {}).items():
-            metrics = entry.get("metrics") or {}
-            result[split] = {k: metrics.get(k) for k in ("mAP", "AP50", "precision", "recall", "metrics_version")}
-            result[split]["historical"] = not entry.get("input_key")
-        return result
+    def project_record(self):
+        try:
+            project = self.request("/projects/" + self.project)
+        except httpx.TransportError:
+            path = self.root / "output/dashboard/dashboard.sqlite"
+            db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)
+            try:
+                db.row_factory = sqlite3.Row
+                row = db.execute("SELECT * FROM projects WHERE id=?", (self.project,)).fetchone()
+                project = dict(row) if row else {}
+                for k in ("class_names", "split_ratio"):
+                    project[k] = json.loads(project.get(k + "_json") or "[]")
+            finally:
+                db.close()
+        if not isinstance(project, dict) or project.get("id") != self.project:
+            raise ValueError("当前项目不存在")
+        return project
+
+    def summary(self, task):
+        return experiments.summary(self.root, task)
 
     @tool
-    def list_experiments(self, offset: int = 0, limit: int = 15):
-        """当前项目的实验、状态、划分指纹和历史指标，按最近创建时间分页。"""
+    def list_experiments(self, offset: int = 0, limit: int = 10, current_classes: bool = False):
+        """实验分页（含早停、配置来源）。current_classes 仅保留与当前项目类别顺序相同的任务。"""
         rows = self.rows()
+        if current_classes:
+            classes = self.project_record().get("class_names")
+            rows = [t for t in rows if classes and (t.get("config") or {}).get("class_names") == classes]
         start = max(0, offset)
-        return {"total": len(rows), "runs": [self.summary(t) for t in rows[start:start+max(1, min(limit, 30))]]}
+        runs = []
+        for task in rows[start:start+max(1, min(limit, 30))]:
+            item = self.summary(task)
+            if runs and len(excerpt([*runs, item])) > 13200:
+                break
+            runs.append(item)
+        end = start + len(runs)
+        return {"total": len(rows), "next_offset": end if end < len(rows) else None, "runs": runs}
+
+    @tool
+    def compare_experiments(self, task_ids: list[str] | None = None, split: Literal["val", "test"] = "val",
+                            offset: int = 0):
+        """传入任务 ID 对比，默认全部同类别顺序任务。按完整配置及评估口径分组，均值、样本标准差和证据。每页最多 8 组，每组列最近 12 个 ID。"""
+        rows = self.rows()
+        if task_ids:
+            ids = set(task_ids)
+            rows = [t for t in rows if t["id"] in ids]
+            if len(rows) != len(ids):
+                raise ValueError("请只选择本项目已有的任务")
+        else:
+            classes = self.project_record().get("class_names")
+            rows = [t for t in rows if classes and (t.get("config") or {}).get("class_names") == classes]
+        return experiments.page(experiments.compare(rows, split), offset)
+
+    @tool
+    def read_skill(self, name: str):
+        """加载分析或操作流程，传入系统提示中的英文技能名。"""
+        return {"skill": SKILLS.get(name), "workflow": skill(name)}
 
     @tool
     def project_info(self):
-        """读取当前项目类别、数据划分参数和可用的训练模板。"""
-        project = self.request("/projects/" + self.project)
+        """读取当前项目类别、划分参数和可用训练模板路径。"""
+        project = self.project_record()
         return {"project": {k: project.get(k) for k in ("name", "class_names", "split_seed", "split_ratio")},
-                "templates": self.request("/configs")}
+                "templates": [c["path"] for c in self.request("/configs")]}
 
     @tool
     def inspect_run(self, task_id: str):
@@ -214,12 +255,13 @@ class Tools:
             return result if action == "evaluate" else self.summary(result)
         return self.action(f"{labels[action]} · {t['name']}\n任务 {task_id}", submit)
 
+    SOURCE_PATHS = ("src", "scripts", "tests", "configs", "docs", "README*", "requirements*")
+
     def sources(self):
         # Include local model variants, but exclude data, hidden files and generated artifacts.
         files = subprocess.check_output([
             "git", "-C", str(self.root), "ls-files", "-z", "--cached", "--others",
-            "--exclude-standard", "--", "src", "scripts", "tests", "configs", "docs",
-            "README*", "requirements*",
+            "--exclude-standard", "--", *self.SOURCE_PATHS,
         ], timeout=5)
         for name in files.decode().split("\0"):
             path = self.root / name
@@ -228,6 +270,8 @@ class Tools:
             if not name or path.suffix not in {".py", ".yaml", ".yml", ".md", ".html", ".css", ".js", ".cjs", ".txt"}:
                 continue
             if not (name.startswith(("src/", "scripts/", "configs/", "docs/", "tests/", "README", "requirements"))):
+                continue
+            if path.is_relative_to(self.state) or path.name in {"PROJECT.md", "assistant.sqlite"}:
                 continue
             if not path.is_symlink() and path.is_file() and path.resolve().is_relative_to(self.root):
                 yield name

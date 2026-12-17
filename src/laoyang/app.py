@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, SecretStr
 from starlette.background import BackgroundTask
 from websockets.asyncio.client import connect
 
+from . import memory
 from .agent import Assistant
 
 STATIC = Path(__file__).resolve().parents[1] / "dashboard/static"
@@ -63,6 +64,18 @@ def create_app(root: Path, state: Path, dashboard_port: int, pid_file: Path | No
     @app.get("/laoyang/{project}")
     def status(project: str):
         return assistant.snapshot(project)
+
+    @app.get("/laoyang/{project}/knowledge")
+    def knowledge(project: str):
+        if not project.isascii() or not project.replace("-", "").replace("_", "").isalnum() or len(project) > 80:
+            raise HTTPException(400, "无效项目")
+        return assistant.knowledge(project)
+
+    @app.post("/laoyang/{project}/forget/{item}")
+    def forget(project: str, item: int):
+        if not memory.forget(assistant.history, project, item):
+            raise HTTPException(404, "未找到该项目记忆")
+        return {"forgotten": True}
 
     @app.get("/laoyang/{project}/stream")
     async def stream(project: str):

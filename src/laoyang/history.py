@@ -32,6 +32,14 @@ class History:
                     id INTEGER PRIMARY KEY, sid TEXT NOT NULL, role TEXT NOT NULL,
                     content TEXT NOT NULL, status TEXT, created REAL NOT NULL);
                 CREATE INDEX IF NOT EXISTS conversation ON events(sid,id);
+                CREATE TABLE IF NOT EXISTS source_index(
+                    root TEXT, path TEXT, stamp TEXT, sha TEXT, PRIMARY KEY(root,path));
+                CREATE TABLE IF NOT EXISTS memories(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL,
+                    kind TEXT NOT NULL, summary TEXT NOT NULL, quote TEXT NOT NULL,
+                    event INTEGER NOT NULL, created REAL NOT NULL, versions TEXT NOT NULL,
+                    evidence TEXT NOT NULL, fingerprint TEXT NOT NULL, UNIQUE(project,fingerprint));
+                CREATE INDEX IF NOT EXISTS project_memories ON memories(project,created DESC);
                 UPDATE events SET status='expired' WHERE status IN ('waiting','approved');
                 UPDATE events SET status='interrupted' WHERE status='running';
             """)
