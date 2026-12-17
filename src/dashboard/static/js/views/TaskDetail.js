@@ -263,7 +263,7 @@ const TaskDetail = {
             </div>
             <div v-else>
               <div style="margin-bottom:16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
-                <el-select v-model="evalSplit" size="small" style="width:100px;">
+                <el-select v-model="evalSplit" :disabled="evalLoading" size="small" style="width:100px;">
                   <el-option label="test" value="test" />
                   <el-option label="val" value="val" />
                 </el-select>
@@ -273,8 +273,8 @@ const TaskDetail = {
                 <el-button size="small" @click="runEval(true)" :loading="evalLoading">
                   重新评估
                 </el-button>
-                <span v-if="evalMetrics" style="color:#909399;font-size:12px;">
-                  {{ task.eval_metrics?.[evalSplit]?.historical ? '（历史记录，未校验权重和划分）' : (evalCached ? '（缓存）' : '') }}
+                <span v-if="evalMetrics && !evalLoading" style="color:#909399;font-size:12px;">
+                  {{ evalHistorical ? '（历史记录，未校验权重和划分）' : (evalCached ? '（缓存）' : '') }}
                   {{ evalEvaluatedAt ? '评估于 ' + formatEvalTime(evalEvaluatedAt) : '' }}
                 </span>
               </div>
@@ -394,6 +394,7 @@ const TaskDetail = {
       evalEvaluatedAt: null,
       evalLogLines: [],
       evalPollTimer: null,
+      taskRequest: 0,
       projects: [],
     }
   },
@@ -435,6 +436,10 @@ const TaskDetail = {
       const patience = this.cfg.train?.early_stop_patience
       return patience ? ' / ' + patience : ''
     },
+    evalHistorical() {
+      const record = this.task?.eval_metrics?.[this.evalSplit]
+      return record?.historical || (record?.metrics && !record.input_key && record.metrics.metrics_version == null)
+    },
     perClassCols() {
       const pc = this.evalMetrics?.per_class
       if (!pc?.length) return []
@@ -461,13 +466,19 @@ const TaskDetail = {
   beforeUnmount() {
     if (this.ws) this.ws.close()
     if (this.timer) clearInterval(this.timer)
-    if (typeof this.stopEvalPoll === 'function') this.stopEvalPoll()
+    this.evalLoading = false
+    this.stopEvalPoll()
   },
   methods: {
     async loadTask(id) {
+      const request = ++this.taskRequest
       try {
         const resp = await fetch('/api/tasks/' + id)
-        if (resp.ok) this.task = await resp.json()
+        if (resp.ok) {
+          const task = await resp.json()
+          if (request !== this.taskRequest) return
+          this.task = task
+        }
         if (!this.projects.length) {
           const pr = await fetch('/api/projects')
           if (pr.ok) this.projects = await pr.json()
@@ -671,11 +682,9 @@ const TaskDetail = {
       } catch (e) { msg.error('停止失败') }
     },
     async runEval(refresh) {
+      if (this.evalLoading) return
       this.stopEvalPoll()
       this.evalLoading = true
-      this.evalMetrics = null
-      this.evalCached = false
-      this.evalEvaluatedAt = null
       this.evalLogLines = []
       try {
         const q = new URLSearchParams({ split: this.evalSplit, refresh: refresh ? 1 : 0 })
@@ -687,6 +696,8 @@ const TaskDetail = {
         }
         const data = await resp.json()
         if (data.cached && data.metrics) {
+          // Ignore task requests started before this response.
+          this.taskRequest++
           this.evalMetrics = data.metrics
           this.evalCached = true
           this.evalEvaluatedAt = data.evaluated_at || null
@@ -706,7 +717,7 @@ const TaskDetail = {
     },
     stopEvalPoll() {
       if (this.evalPollTimer) {
-        clearInterval(this.evalPollTimer)
+        clearTimeout(this.evalPollTimer)
         this.evalPollTimer = null
       }
     },
@@ -734,18 +745,25 @@ const TaskDetail = {
               msg.success('评估完成')
             }
           }
-        } catch (e) {}
+        } catch (e) {
+          // Retry transient request failures on the next tick.
+        } finally {
+          if (this.evalLoading) this.evalPollTimer = setTimeout(poll, POLL_INTERVAL_EVAL)
+        }
       }
       await poll()
-      this.evalPollTimer = setInterval(poll, POLL_INTERVAL_EVAL)
     },
     syncEvalFromTask() {
+      if (this.evalLoading) return
       const cached = this.task?.eval_metrics?.[this.evalSplit]
-      if (cached?.metrics?.metrics_version === 2) {
+      // Older dashboards persist unversioned metrics without an input key.
+      // Display them as history. Keep keyed cache validation for modern records.
+      if (Number.isFinite(cached?.metrics?.mAP) &&
+          (!cached.input_key || cached.historical || cached.metrics.metrics_version === 2)) {
         this.evalMetrics = cached.metrics
         this.evalCached = true
         this.evalEvaluatedAt = cached.evaluated_at || null
-      } else if (!this.evalLoading) {
+      } else {
         this.evalMetrics = null
         this.evalCached = false
         this.evalEvaluatedAt = null
